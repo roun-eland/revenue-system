@@ -142,6 +142,11 @@ async function loadData(ym) {
   if (!runR.data || !runR.data.length) throw new Error(`${ym} 확정 매출예측이 없습니다`);
   const run = otApplyClosures(runR.data)[0];   // 폐점·신규 오픈 보정 (화면 메모리에서만)
 
+  // 실제 매출 반영: 매장별로 입력된 마지막 날까지는 실적(매출 앱 우선, 없으면 생산성 입력), 그 뒤 날짜만 예측 (2026-12-03)
+  const appSales = await sb.from('store_sales').select('store_code,sales_date,sales_total').gte('sales_date', ym + '-01').lte('sales_date', lastDay(ym)).limit(5000);
+  if (appSales.error) throw appSales.error;
+  const actualTo = applyActualSales(run, salesCur.data, appSales.data);
+
   // 식재료원가: 가장 최근 자재 사용 월의 매장별 누적 원가율 (홈 '누적 원가율'과 같은 식 — 자재 실사용액 ÷ 순매출)
   const months = (usageTot.data || []).map(r => (r.usage_month || '').slice(0, 7)).filter(m => m && m <= ym).sort();
   const costYm = months[months.length - 1];
@@ -208,7 +213,25 @@ async function loadData(ym) {
   for (const m of Object.values(mateNow)) m.days = +m.cover.slice(8);
   for (const r of salesCur.data || []) { const m = mateNow[r.store_code]; if (m && r.sales_date <= m.cover) m.salesNet += (+r.total || 0) / 1.1; }
   const premAvg = m => { const v = [...EST_PREMIUM].filter(c => m[c] != null).map(c => m[c]); return v.length ? v.reduce((t, x) => t + x, 0) / v.length : null; };   // 이력 있는 프리미엄 매장의 단순 평균
-  return { run, ym, costYm, costRate, costSpan, brandCostRate, rYm, staff, base, mateRate, brandMateRate, premCost: premAvg(costRate), premMate: premAvg(mateRate), mateNow, est, subYm, subSpan, subRate, brandSubRate, premSub: premAvg(subRate) };
+  return { run, actualTo, ym, costYm, costRate, costSpan, brandCostRate, rYm, staff, base, mateRate, brandMateRate, premCost: premAvg(costRate), premMate: premAvg(mateRate), mateNow, est, subYm, subSpan, subRate, brandSubRate, premSub: premAvg(subRate) };
+}
+
+// 예측 스냅샷(화면 메모리)의 일별 값을 실적으로 덮는다. 매장의 마지막 실적일 이전에 실적이 없는 날은 0. 반환 = 가장 늦은 실적일('' = 실적 없음)
+function applyActualSales(run, ownRows, appRows) {
+  const act = {};
+  for (const r of ownRows || []) if (+r.total) (act[r.store_code] = act[r.store_code] || {})[r.sales_date] = +r.total;
+  for (const r of appRows || []) if (+r.sales_total) (act[r.store_code] = act[r.store_code] || {})[r.sales_date] = +r.sales_total;
+  let to = '';
+  for (const [c, a] of Object.entries(act)) {
+    const st = run.daily.stores[c];
+    if (st && !st.daily) continue;
+    const last = Object.keys(a).sort().pop(), daily = { ...(st ? st.daily : {}) };
+    for (const d of Object.keys(daily)) if (d <= last) daily[d] = 0;
+    Object.assign(daily, a);
+    run.daily.stores[c] = { ...(st || {}), daily, total: Object.values(daily).reduce((t, v) => t + (+v || 0), 0) };
+    if (last > to) to = last;
+  }
+  return to;
 }
 
 // 이력이 없는 매장(신규점)의 비율: 복제 원본 매장 → 없으면 브랜드 평균
@@ -520,7 +543,8 @@ function renderFcst() {
                       : [['sum', '로운', '합계', F.total], ...STORES.map(c => [c, sname(c), c, F.store[c]])];
   const cw = one ? 128 : 112, pw = one ? 62 : 60, planW = 380;
   const W = 250 + colsDef.length * (cw + pw) + (one ? planW : 0);
-  const planTh = one ? '<th rowspan="3" class="ctr" style="vertical-align:middle;white-space:normal;line-height:1.5">EBG 계획</th>' : '';
+  // EBG 제목: 계획 글과 같은 표(pnl_store_forecast)에 매장·월별로 'ebg_title' 코드로 저장
+  const planTh = one ? `<th rowspan="3" class="ctr" style="vertical-align:middle;white-space:normal;line-height:1.5">EBG 계획<textarea class="plin" rows="1" data-pl="ebg_title" placeholder="EBG 제목" style="display:block;width:100%;margin-top:6px;background:#fff;color:#111827;text-align:left;font-weight:400">${esc((S.fc.plan[S.pick] || {}).ebg_title || '')}</textarea></th>` : '';
   let h = `<table class="pnl" style="width:100%;min-width:${W}px"><colgroup><col style="width:250px">${colsDef.map(() => `<col style="width:${cw}px"><col style="width:${pw}px">`).join('')}${one ? `<col style="min-width:${planW}px">` : ''}</colgroup><thead>` +
     `<tr><th>매장코드</th>${colsDef.map(([, , code]) => `<th colspan="2" class="ctr">${esc(code)}</th>`).join('')}${planTh}</tr>` +
     `<tr><th>매장명</th>${colsDef.map(([id, n]) => `<th colspan="2" class="ctr"${!one && id !== 'sum' ? ` data-go="${id}" style="cursor:pointer" title="눌러서 이 매장 입력하기"` : ''}>${esc(n)}${!one && id !== 'sum' && !fcFilled(id) ? ' <span class="pend" style="color:#cbd5e1">미입력</span>' : ''}</th>`).join('')}</tr>` +
@@ -875,7 +899,7 @@ function renderNotes(C) {
   }
   const noStaff = STORES.filter(c => C.metas[c].noStaff).map(sname);
   const li = [];
-  li.push(`<b>외형매출·부가세</b> = 매출 앱 확정 예측 v${r.version}${pub ? ` (${pub} 발행)` : ''} — 폐점·신규 오픈 보정 반영. 매출액 = 외형매출 ÷ 1.1, 비율은 모두 매출액 대비.`);
+  li.push(`<b>외형매출·부가세</b> = ${D.actualTo ? `${+D.actualTo.slice(5, 7)}/${+D.actualTo.slice(8)}까지 입력된 실제 매출 + 이후 날짜는 ` : ''}매출 앱 확정 예측 v${r.version}${pub ? ` (${pub} 발행)` : ''} — 폐점·신규 오픈 보정 반영. 매출액 = 외형매출 ÷ 1.1, 비율은 모두 매출액 대비.`);
   li.push(`<b>식재료원가</b> = ${D.costYm ? `${+D.costYm.slice(5)}월 누적 원가율(${D.costSpan ? D.costSpan.from.slice(5).replace('-', '/') + '~' + D.costSpan.to.slice(5).replace('-', '/') : ''}, 매장별 실적)` : '원가율 없음'} × 예상 매출액. <b>의제매입세액 공제</b> = 매출액의 −${(FOOD_TAX_PCT * 100).toFixed(1)}% (원본 손익표 기준 가정).`);
   li.push(`<b>급여_직원</b> = ${D.rYm ? `${+D.rYm.slice(5)}월 맨파워` : '8월 실측 구성'} × 직급 단가(+직책수당) + 연차수당(1인 ${(LC.LEAVE_PER_FT / 10000).toFixed(0)}만원)${noStaff.length ? ` · 맨파워 현황에 없는 매장은 정직원 0명: ${noStaff.join(', ')}` : ''}. <b>퇴직급여</b> = 정직원 1인 ${(LC.RETIRE_PER_FT / 10000).toFixed(0)}만원. 폐점 달은 영업 일수 비율로 줄이고, 신규 오픈 달은 정직원 한 달치를 잡습니다(오픈 전부터 근무).`);
   const mt = STORES.filter(c => C.metas[c].mate && C.metas[c].mate.how === 'mtd').length;
