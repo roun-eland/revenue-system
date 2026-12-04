@@ -133,10 +133,8 @@ function renderActual(C) {
       loadGlScope(S.acScope).then(() => renderAll()).catch(e => { wrap.innerHTML = `<p class="dnote" style="padding:12px;color:var(--crit)">불러오지 못했습니다: ${esc(e.message || e)}</p>`; });
       note.innerHTML = ''; return;
     }
-    // 브랜드 전체: 실적표는 전표로 만든 확정치라 두 화면이 같아야 한다 → 실적표가 있는 달은 그 값을 그대로 쓰고,
-    // 아직 실적표가 없는 달만 전표 계산값 (2026-12-03. 1~9월 전표에는 원재료비 계정이 없어 역산하면 크게 틀렸다). 칸 클릭의 전표 내역은 그대로.
-    yms = kind === 'all' ? [...new Set([...Object.keys(S.act), ...d.yms])].sort() : d.yms;
-    cols = yms.map(y => ({ head: ymLabel(y), ym: y, M: (kind === 'all' && S.act[y]) || d.M[y], est: false }));
+    yms = d.yms;
+    cols = yms.map(y => ({ head: ymLabel(y), ym: y, M: d.M[y], est: false }));
     if (!yms.length) { wrap.innerHTML = '<p class="dnote" style="padding:12px">저장된 전표가 없습니다. "전표 업로드" 탭에서 올려 주세요.</p>'; note.innerHTML = ''; return; }
   }
   if (!cols.length) { wrap.innerHTML = '<p class="dnote" style="padding:12px">월별 실적이 아직 없습니다.</p>'; note.innerHTML = ''; return; }
@@ -153,8 +151,7 @@ function renderActual(C) {
       c.al = sh == null ? null : { brand: -B * sh, corp: -Cp * sh };
     }
   }
-  // 브랜드 전체의 모든 달이 실적표 값이면 실적표와 같은 줄(법인세·당기순이익 포함)을 보여준다
-  const hid = glHiddenRows(kind === 'all' && cols.every(c => c.est || S.act[c.ym]) ? 'sheet' : kind);
+  const hid = glHiddenRows(kind);
   const baseOf = c => (c.M.sales && Math.round(c.M.sales / 1e6)) ? c.M.sales : (S.act[c.ym] && S.act[c.ym].sales) || 0;
   let h = `<table class="pnl act" style="width:100%;min-width:${W}px"><colgroup><col style="width:250px">${cols.map(() => `<col style="width:${AW}px"><col style="width:${PW}px">`).join('')}</colgroup><thead>` +
     `<tr><th rowspan="2">${esc(acLabel())} · 백만원</th>${cols.map(c => `<th colspan="2" class="ctr${c.est ? ' est' : ''}">${c.head}</th>`).join('')}</tr>` +
@@ -182,9 +179,8 @@ function renderActual(C) {
   wrap.querySelectorAll('td.drl').forEach(td => { td.onclick = () => openDrill(td.dataset.code, td.dataset.ym); });
   const li = [];
   if (kind === 'sheet') li.push('받은 브랜드 실적표(백만원)입니다. 칸을 누르면 같은 월의 전표 합계 내역을 볼 수 있습니다 (실적표와 반올림·분류 차이가 있을 수 있음).');
-  else if (kind === 'all') li.push('실적표가 있는 달은 <b>브랜드 실적표와 같은 값</b>입니다. 실적표가 아직 없는 달만 전표를 합산합니다. 칸을 누르면 전표 내역을 볼 수 있지만, 계정 분류·반올림·원재료비 계정 누락(2026-09 이전) 때문에 내역 합계가 칸의 금액과 다를 수 있습니다.');
   else {
-    li.push('전표 합계 기준입니다. <b>식재료원가</b>는 2026-10부터 식재료 계정 합계이고, 그 이전 달은 전표에 원재료비 계정이 없어 역산한 값이라 <b>정확하지 않습니다</b>(영업이익도 영향).');
+    li.push('전표 합계 기준입니다. <b>식재료원가</b>는 원재료비 계정(42910119·42910123)이 있는 달은 그 합계입니다. 없는 달은 다른 계정에서 역산한 값이라 <b>정확하지 않습니다</b>(영업이익도 영향) — 원재료비 계정을 포함해 그 달 전표를 다시 올려야 합니다. 매출은 매출 앱 값입니다.');
     if (kind === 'store' || kind === 'stores') li.push('매출은 매출 앱(store_sales) 기준 순매출(÷1.1)입니다. 매장 단위에는 영업외·법인세를 넣지 않았습니다. <b>브랜드·법인 안분비</b>는 그 달 안분 전표 합계(법인 = 텍스트에 EP, 브랜드 = 그 밖의 비매장)를 매장 순매출 비율로 나눈 값이고, <b>안분 후 영업이익</b> = 영업이익 − 두 안분비입니다 (영업이익 줄을 누르면 안분비 줄이 접힙니다).');
     const un = Object.keys((S.gl[S.acScope] || {}).unmapped || {});
     if (un.length) li.push(`<span style="color:var(--crit)">계정 매핑이 없는 전표가 있습니다 (${un.join(', ')}) — gl_acct_map 에 추가해야 반영됩니다.</span>`);
@@ -194,7 +190,7 @@ function renderActual(C) {
 }
 function acLabel() {
   if (S.acScope === 'sheet') return '로운 브랜드 실적표';
-  if (S.acScope === 'all') return '로운 전체';
+  if (S.acScope === 'all') return '로운 전체 (전표)';
   if (S.acScope === 'stores') return '매장 합계 (전표)';
   if (S.acScope === 'corp') return '법인 안분 (전표)';
   if (S.acScope === 'brand') return '브랜드 안분 (전표)';
