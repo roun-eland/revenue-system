@@ -1,7 +1,7 @@
 // 예상실적 — 전표(원가요소 단위) 기반 과거 실적 · 전표 업로드 (2026-11-03)
 // pnl.js 보다 먼저 불러온다(최상위에서는 pnl.js 의 값을 쓰지 않고, 함수 안에서만 쓴다).
 //  · 실적 추이 탭: 보기 대상(브랜드 실적표 / 브랜드·매장합계·법인안분·브랜드안분·매장별 전표 합계) + 계정 칸을 누르면 전표 내역
-//  · 전표 업로드 탭: 엑셀 파일 또는 엑셀에서 복사해 붙여넣은 표(G/L 형식·원가요소 형식 모두) → gl_voucher (파일의 자기 달만 교체, 딸려 온 전월 말일 줄은 추가 — gl_voucher.src_ym)
+//  · 전표 업로드 탭: 엑셀 파일 또는 엑셀에서 복사해 붙여넣은 표(G/L 형식·원가요소 형식 모두) → gl_voucher (파일의 달만 교체, 딸려 온 전월 말일 줄은 파일의 달에 넣음 — gl_voucher.src_ym)
 //  · 분류 규칙: 코스트센터가 store_info.cost_center 와 일치(끝 S 는 판관용 코스트센터) → 매장 / 그 밖의 비매장 중 텍스트에 EP → 법인 안분 / 나머지 → 브랜드 안분
 //  · 인건비 계열(급여·퇴직급여·상여, gl_acct_map.hide_detail)은 업로드 때 전표번호·텍스트를 비우고 금액만 저장, 화면에서도 내역을 보여주지 않는다
 //  · 식재료원가(전표 기준): 새 G/L 형식 달은 식재료 계정 합계(glFood), 예전 달은 식품매출원가(42010301) − 제조 비용 합의 파생 근사치 — 브랜드 실적표보다 월 25~340백만원 낮게 나온다
@@ -343,29 +343,30 @@ function glClassify(rows, storeByCc, hiddenPairs) {
   return rows;
 }
 // 한 달 파일에는 전월 말일자 전표가 몇 줄 섞여 온다 (2026-12-04: 그 몇 줄이 전월 전체를 지웠다).
-// src = 그 줄이 어느 달 파일에서 왔는지. "그 달 줄이 전부 말일자이고 다음 달 줄이 더 많은" 달은 다음 달 파일에 딸려 온 줄이다.
+// 그 줄은 실적표처럼 파일의 달(ym)에 넣는다. 전기일(posted)은 그대로. src = 그 줄이 어느 달 파일에서 왔는지. "그 달 줄이 전부 말일자이고 다음 달 줄이 더 많은" 달은 다음 달 파일에 딸려 온 줄이다.
 function glAssignSource(rows) {
   const by = {}; for (const r of rows) (by[r.ym] = by[r.ym] || []).push(r);
   const nextYm = y => { const [a, m] = y.split('-').map(Number); return m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, '0')}`; };
   const lastDate = y => { const [a, m] = y.split('-').map(Number); return `${y}-${String(new Date(a, m, 0).getDate()).padStart(2, '0')}`; };
   for (const [y, list] of Object.entries(by)) {
     const n = nextYm(y), stray = by[n] && by[n].length > list.length && list.every(r => r.posted === lastDate(y));
-    for (const r of list) r.src = stray ? n : y;
+    for (const r of list) { r.src = stray ? n : y; r.ym = r.src; }
   }
   return rows;
 }
 const glKey = (r, doc, cc, acct) => [r.posted, doc || '', cc, acct, r.func || '', Math.round(+r.amount)].join('|');
-// 지운 뒤에도 남아 있는 줄(다른 파일에서 온 줄)과 새 줄이 같은 전표면 한 번만 남긴다. 반환 = { insert: 넣을 줄, dropIds: 지울 DB 줄 }
+// 지운 뒤에도 남아 있는 줄(다른 파일에서 온 줄)과 새 줄이 같은 전표면 한 번만 남긴다. 말일 전표는 "다음 달 파일에 딸려 온 쪽"(ym ≠ 전기월)이 이긴다.
+// 반환 = { insert: 넣을 줄, dropIds: 지울 DB 줄 }
 function glDedupe(rows, remain) {
   const pool = {};
-  for (const x of remain) (pool[glKey(x, x.doc_no, x.cost_center, x.acct_code)] = pool[glKey(x, x.doc_no, x.cost_center, x.acct_code)] || []).push(x.id);
-  const insert = [], dropIds = [];
+  for (const x of remain) { const k = glKey(x, x.doc_no, x.cost_center, x.acct_code); (pool[k] = pool[k] || []).push(x); }
+  const insert = [], dropIds = [], carried = (ym, posted) => ym !== String(posted).slice(0, 7);
   for (const r of rows) {
-    const ids = pool[glKey(r, r.hide ? null : r.doc, r.cc, r.acct)];
-    if (ids && ids.length) {
-      const id = ids.pop();
-      if (r.src !== r.ym) continue;      // 딸려 온 줄인데 그 달에 이미 있다 → 넣지 않는다
-      dropIds.push(id);                  // 그 달 자체 파일이 우선 → 예전에 딸려 온 줄을 지운다
+    const list = pool[glKey(r, r.hide ? null : r.doc, r.cc, r.acct)];
+    if (list && list.length) {
+      const x = list.pop();
+      if (carried(x.ym, x.posted) && !carried(r.ym, r.posted)) continue;   // 이미 다음 달에 들어간 전표 → 넣지 않는다
+      dropIds.push(x.id);
     }
     insert.push(r);
   }
@@ -418,8 +419,10 @@ async function glShow(parse, label, wait) {
     const money = v => Math.round(v / 1e6).toLocaleString('ko-KR');
     let h = `<p class="dnote" style="margin:0 0 8px"><b>${esc(file.name)}</b> — 전표 ${rows.length.toLocaleString('ko-KR')}행 · ${yms.length}개월 (${yms[0]} ~ ${yms[yms.length - 1]})${skipped.bad ? ` · <span style="color:var(--crit)">날짜·금액이 잘못돼 건너뛴 줄 ${skipped.bad}</span>` : ''}${skipped.noHeader.length ? ` · 머리글을 못 찾은 시트: ${esc(skipped.noHeader.join(', '))}` : ''}</p>` +
       '<div class="tblwrap"><table class="pnl small"><thead><tr><th>월</th><th class="num">행수</th><th class="num">합계(백만원)</th><th class="num">매장</th><th class="num">법인 안분</th><th class="num">브랜드 안분</th><th>저장 시</th></tr></thead><tbody>' +
-      yms.map(y => { const b = by[y]; return `<tr><td>${y}</td><td class="num">${b.n.toLocaleString('ko-KR')}</td><td class="num">${money(b.amt)}</td><td class="num">${b.store.toLocaleString('ko-KR')}</td><td class="num">${b.corp.toLocaleString('ko-KR')}</td><td class="num">${b.brand.toLocaleString('ko-KR')}</td><td>${rows.some(r => r.ym === y && r.src === y) ? (U.existing.includes(y) ? '<span style="color:var(--crit)">기존 전표 교체</span>' : '신규') : `추가 (${y} 기존 전표 유지)`}</td></tr>`; }).join('') + '</tbody></table></div>';
+      yms.map(y => { const b = by[y]; return `<tr><td>${y}</td><td class="num">${b.n.toLocaleString('ko-KR')}</td><td class="num">${money(b.amt)}</td><td class="num">${b.store.toLocaleString('ko-KR')}</td><td class="num">${b.corp.toLocaleString('ko-KR')}</td><td class="num">${b.brand.toLocaleString('ko-KR')}</td><td>${rows.some(r => r.ym === y && r.src === y) ? (U.existing.includes(y) ? '<span style="color:var(--crit)">기존 전표 교체</span>' : '신규') : '신규'}</td></tr>`; }).join('') + '</tbody></table></div>';
     const li = [];
+    const carriedN = rows.filter(r => r.ym !== r.posted.slice(0, 7)).length;
+    if (carriedN) li.push(`전월 말일자 전표 ${carriedN.toLocaleString('ko-KR')}행은 이 파일의 달에 넣습니다 (전월 전표는 지우지 않습니다).`);
     if (other) li.push(`<span style="color:var(--crit)">로운이 아닌 코스트센터(RU 로 시작하지 않음) 전표 ${other.toLocaleString('ko-KR')}행은 <b>제외</b>했습니다 — 저장되지 않습니다.</span>`);
     li.push(`매장 매칭 코스트센터 ${new Set(rows.filter(r => r.store).map(r => r.store)).size}개 매장 · 비매장 코스트센터 ${Object.keys(nonStoreCc).length}개는 안분(텍스트에 EP → 법인, 나머지 → 브랜드)`);
     li.push(`인건비 계열 ${hiddenN.toLocaleString('ko-KR')}행은 전표번호·텍스트를 비우고 금액만 저장합니다.`);
@@ -456,7 +459,9 @@ async function glSave() {
       if (b.error) return fail('기존 전표 삭제 실패: ' + b.error.message);
     }
     msg.textContent = '중복 확인 중…';
-    const remain = await pageAll((a, b) => sb.from('gl_voucher').select('id,posted,doc_no,cost_center,acct_code,func,amount').in('ym', yms).order('id').range(a, b));
+    // 겹칠 수 있는 건 월 말일자 전표뿐이다
+    const ends = [...new Set(U.rows.map(r => r.posted))].filter(d => { const [a, m, day] = d.split('-').map(Number); return day === new Date(a, m, 0).getDate(); });
+    const remain = ends.length ? await pageAll((a, b) => sb.from('gl_voucher').select('id,ym,posted,doc_no,cost_center,acct_code,func,amount').in('posted', ends).order('id').range(a, b)) : [];
     const { insert, dropIds } = glDedupe(U.rows, remain);
     for (let i = 0; i < dropIds.length; i += 200) {
       const { error } = await sb.from('gl_voucher').delete().in('id', dropIds.slice(i, i + 200));
