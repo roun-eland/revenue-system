@@ -398,7 +398,11 @@ async function glShow(parse, label, wait) {
   msg.textContent = wait; msg.className = 'plan-msg';
   await new Promise(r => setTimeout(r, 30));   // 안내 문구가 먼저 그려지게 한다 (8천 행은 잠깐 걸린다)
   try {
-    const [{ rows, skipped }, pairs, ex] = await Promise.all([Promise.resolve().then(parse), glLoadPairs(), sb.rpc('gl_monthly', { p_scope: 'all', p_store: null })]);
+    const [parsed, pairs, ex] = await Promise.all([Promise.resolve().then(parse), glLoadPairs(), sb.rpc('gl_monthly', { p_scope: 'all', p_store: null })]);
+    const skipped = parsed.skipped;
+    // 로운 코스트센터는 RU 로 시작한다. 다른 법인(JB 등) 전표는 저장하지 않는다 ('(없음)' = 코스트센터·손익센터가 모두 빈 줄은 유지)
+    const rows = parsed.rows.filter(r => /^RU/.test(r.cc) || r.cc === '(없음)');
+    const other = parsed.rows.length - rows.length;
     if (!rows.length) { msg.textContent = '읽을 수 있는 전표 행이 없습니다. 머리글(코스트 센터·G/L 계정(또는 원가 요소)·금액·기능 영역·전기일)까지 포함해서 복사했는지 확인해 주세요.'; msg.className = 'plan-msg err'; box.innerHTML = ''; return; }
     glClassify(rows, S.storeByCc, pairs.hidden);
     glAssignSource(rows);
@@ -416,9 +420,10 @@ async function glShow(parse, label, wait) {
       '<div class="tblwrap"><table class="pnl small"><thead><tr><th>월</th><th class="num">행수</th><th class="num">합계(백만원)</th><th class="num">매장</th><th class="num">법인 안분</th><th class="num">브랜드 안분</th><th>저장 시</th></tr></thead><tbody>' +
       yms.map(y => { const b = by[y]; return `<tr><td>${y}</td><td class="num">${b.n.toLocaleString('ko-KR')}</td><td class="num">${money(b.amt)}</td><td class="num">${b.store.toLocaleString('ko-KR')}</td><td class="num">${b.corp.toLocaleString('ko-KR')}</td><td class="num">${b.brand.toLocaleString('ko-KR')}</td><td>${rows.some(r => r.ym === y && r.src === y) ? (U.existing.includes(y) ? '<span style="color:var(--crit)">기존 전표 교체</span>' : '신규') : `추가 (${y} 기존 전표 유지)`}</td></tr>`; }).join('') + '</tbody></table></div>';
     const li = [];
+    if (other) li.push(`<span style="color:var(--crit)">로운이 아닌 코스트센터(RU 로 시작하지 않음) 전표 ${other.toLocaleString('ko-KR')}행은 <b>제외</b>했습니다 — 저장되지 않습니다.</span>`);
     li.push(`매장 매칭 코스트센터 ${new Set(rows.filter(r => r.store).map(r => r.store)).size}개 매장 · 비매장 코스트센터 ${Object.keys(nonStoreCc).length}개는 안분(텍스트에 EP → 법인, 나머지 → 브랜드)`);
     li.push(`인건비 계열 ${hiddenN.toLocaleString('ko-KR')}행은 전표번호·텍스트를 비우고 금액만 저장합니다.`);
-    if (skipped.pasted) li.push(`붙여넣은 줄 ${skipped.rawLines.toLocaleString('ko-KR')}개(머리글 포함) → 표로 읽힌 데이터 ${skipped.pasted.toLocaleString('ko-KR')}행 → 전표 ${rows.length.toLocaleString('ko-KR')}행${skipped.pasted !== rows.length ? ` <span style="color:var(--crit)">(${(skipped.pasted - rows.length).toLocaleString('ko-KR')}행이 빠짐 — 위 건너뛴 줄 참고)</span>` : ' — 모두 읽었습니다'}`);
+    if (skipped.pasted) li.push(`붙여넣은 줄 ${skipped.rawLines.toLocaleString('ko-KR')}개(머리글 포함) → 표로 읽힌 데이터 ${skipped.pasted.toLocaleString('ko-KR')}행 → 전표 ${parsed.rows.length.toLocaleString('ko-KR')}행${skipped.pasted !== parsed.rows.length ? ` <span style="color:var(--crit)">(${(skipped.pasted - parsed.rows.length).toLocaleString('ko-KR')}행이 빠짐 — 위 건너뛴 줄 참고)</span>` : ' — 모두 읽었습니다'}`);
     if (skipped.nocc) li.push(`코스트 센터가 비어 있는 전표 ${skipped.nocc.toLocaleString('ko-KR')}행은 손익 센터(없으면 '(없음)')로 대신해 포함했습니다 — 매출·영업외처럼 코스트센터 없이 손익센터로만 올라온 줄입니다. 계정 매핑이 없는 것은 아래에 표시됩니다.`);
     if (skipped.badRows && skipped.badRows.length) li.push(`<span style="color:var(--crit)">건너뛴 줄 예시: ${skipped.badRows.map(esc).join(' ⏎ ')}</span>`);
     if (looksStore.length) li.push(`<span style="color:var(--crit)">매장 코스트센터처럼 보이지만 매장정보(코스트센터)에 없는 것: ${esc(looksStore.join(', '))} — 매장정보에서 코스트센터를 맞춘 뒤 다시 올리거나, 이대로 저장하면 브랜드 안분으로 들어갑니다.</span>`);
