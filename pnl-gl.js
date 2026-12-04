@@ -81,6 +81,19 @@ async function loadGlAlloc() {
 }
 
 // ---------- 전표 합계 불러오기 ----------
+// 원재료비 계정(leaf food)이 없는 달의 매장 식재료원가 = 자재 실사용액(원가 > 업로드 데이터). 역산값은 크게 틀렸고,
+// 자재 사용액은 25년 12개월 브랜드 합계가 실적표 식재료원가와 ±0.4% 이내 (2026-12-04). { ym: { 매장코드: 금액 } }
+async function loadStoreUsage(yms) {
+  const C = S.storeUsage || (S.storeUsage = {});
+  for (const ym of yms) {   // 한 달씩 순서대로 (material_usage 가 커서 동시에 부르지 않는다)
+    if (C[ym]) continue;
+    const { data, error } = await sb.rpc('pnl_store_cost_rate', { p_month: ym + '-01' });
+    if (error) throw error;
+    C[ym] = {};
+    for (const r of data || []) C[ym][r.store_code] = +r.usage_amount || 0;
+  }
+  return C;
+}
 async function loadGlScope(key) {
   if (S.gl[key]) return S.gl[key];
   const kind = /^RU\d/.test(key) ? 'store' : key;
@@ -99,10 +112,16 @@ async function loadGlScope(key) {
     if (r.leaf === 'UNMAPPED') unmapped[r.ym] = +r.amount;
   }
   const gross = {}; for (const r of sl.data || []) gross[r.ym] = +r.gross;
-  const yms = Object.keys(byYm).sort(), M = {};
+  const yms = Object.keys(byYm).sort(), M = {}, usageYms = [];
+  const usage = store || kind === 'stores' ? await loadStoreUsage(yms.filter(y => !byYm[y].food)) : null;
   for (const ym of yms) {
     const L = { ...byYm[ym] };
     L.food = glFood(L, kind === 'store' || kind === 'stores' || kind === 'all');
+    const u = usage && !byYm[ym].food ? usage[ym] : null;
+    if (u && Object.keys(u).length) {   // 그 달 자재 데이터가 있으면 사용액, 그 매장 사용이 없으면 0
+      L.food = store ? u[store] || 0 : Object.values(u).reduce((t, v) => t + v, 0);
+      usageYms.push(ym);
+    }
     if (needSales) { const gr = gross[ym] || 0; L.gross_direct = gr; L.vat = gr - gr / 1.1; }
     // 브랜드 전체: 전표에 매출 계정(41×, leaf sales_gl — 대변이라 음수)이 있는 달은 전표 매출. 외형 = 순매출 × 1.1
     if (kind === 'all' && L.sales_gl) { const net = -L.sales_gl; L.gross_direct = net * 1.1; L.vat = net * 0.1; }
@@ -110,7 +129,7 @@ async function loadGlScope(key) {
     if (byYm[ym].food) L['cogs.2.4'] = (L['cogs.2.4'] || 0) + (L.skip72 || 0);
     M[ym] = evalTree(L);
   }
-  return (S.gl[key] = { yms, M, unmapped });
+  return (S.gl[key] = { yms, M, unmapped, usageYms });
 }
 
 const glDescend = (code, set) => { set.add(code); PNL_BY[code].children.forEach(c => glDescend(c, set)); return set; };
@@ -156,7 +175,7 @@ function renderActual(C) {
     }
   }
   const hid = glHiddenRows(kind);
-  const baseOf = c => (c.M.sales && Math.round(c.M.sales / 1e6)) ? c.M.sales : (S.act[c.ym] && S.act[c.ym].sales) || 0;
+  const baseOf = c => (c.M.sales && Math.round(c.M.sales / 1e6)) ? c.M.sales : kind === 'store' ? 0 : (S.act[c.ym] && S.act[c.ym].sales) || 0;
   let h = `<table class="pnl act" style="width:100%;min-width:${W}px"><colgroup><col style="width:250px">${cols.map(() => `<col style="width:${AW}px"><col style="width:${PW}px">`).join('')}</colgroup><thead>` +
     `<tr><th rowspan="2">${esc(acLabel())} · 백만원</th>${cols.map(c => `<th colspan="2" class="ctr${c.est ? ' est' : ''}">${c.head}</th>`).join('')}</tr>` +
     `<tr>${cols.map(c => `<th class="num sub2${c.est ? ' est' : ''}">액</th><th class="num sub2${c.est ? ' est' : ''}">율</th>`).join('')}</tr></thead><tbody>`;
@@ -184,7 +203,10 @@ function renderActual(C) {
   const li = [];
   if (kind === 'sheet') li.push('받은 브랜드 실적표(백만원)입니다. 칸을 누르면 같은 월의 전표 합계 내역을 볼 수 있습니다 (실적표와 반올림·분류 차이가 있을 수 있음).');
   else {
-    li.push('전표 합계 기준입니다. <b>식재료원가</b>는 원재료비 계정(42910119·42910123)이 있는 달은 그 합계입니다. 없는 달은 다른 계정에서 역산한 값이라 <b>정확하지 않습니다</b>(영업이익도 영향) — 원재료비 계정을 포함해 그 달 전표를 다시 올려야 합니다. 브랜드 전체의 매출은 전표에 매출 계정이 있는 달은 전표, 없는 달은 매출 앱 값입니다.');
+    const uy = (S.gl[S.acScope] || {}).usageYms || [];
+    li.push(uy.length || kind === 'store' || kind === 'stores'
+      ? `전표 합계 기준입니다. <b>식재료원가</b>는 원재료비 계정(42910119·42910123)이 있는 달은 그 합계입니다.${uy.length ? ` 계정이 없는 달(${ymLabel(uy[0])}~${ymLabel(uy[uy.length - 1])} 중 ${uy.length}개월)은 <b>자재 사용액 기준</b>이라 칸을 눌러 보는 전표 내역과 다를 수 있습니다.` : ''}`
+      : '전표 합계 기준입니다. <b>식재료원가</b>는 원재료비 계정(42910119·42910123)이 있는 달만 정확합니다.');
     if (kind === 'store' || kind === 'stores') li.push('매출은 매출 앱(store_sales) 기준 순매출(÷1.1)입니다. 매장 단위에는 영업외·법인세를 넣지 않았습니다. <b>브랜드·법인 안분비</b>는 그 달 안분 전표 합계(법인 = 텍스트에 EP, 브랜드 = 그 밖의 비매장)를 매장 순매출 비율로 나눈 값이고, <b>안분 후 영업이익</b> = 영업이익 − 두 안분비입니다 (영업이익 줄을 누르면 안분비 줄이 접힙니다).');
     const un = Object.keys((S.gl[S.acScope] || {}).unmapped || {});
     if (un.length) li.push(`<span style="color:var(--crit)">계정 매핑이 없는 전표가 있습니다 (${un.join(', ')}) — gl_acct_map 에 추가해야 반영됩니다.</span>`);
