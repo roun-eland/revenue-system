@@ -104,6 +104,10 @@ async function loadGlScope(key) {
     const L = { ...byYm[ym] };
     L.food = glFood(L, kind === 'store' || kind === 'stores' || kind === 'all');
     if (needSales) { const gr = gross[ym] || 0; L.gross_direct = gr; L.vat = gr - gr / 1.1; }
+    // 브랜드 전체: 전표에 매출 계정(41×, leaf sales_gl — 대변이라 음수)이 있는 달은 전표 매출. 외형 = 순매출 × 1.1
+    if (kind === 'all' && L.sales_gl) { const net = -L.sales_gl; L.gross_direct = net * 1.1; L.vat = net * 0.1; }
+    // 새 G/L 형식 달(식재료 계정이 직접 있음)의 평가감(skip72)은 ④ 재고평가손실. 예전 달은 파생식에서 이미 뺀다
+    if (byYm[ym].food) L['cogs.2.4'] = (L['cogs.2.4'] || 0) + (L.skip72 || 0);
     M[ym] = evalTree(L);
   }
   return (S.gl[key] = { yms, M, unmapped });
@@ -180,7 +184,7 @@ function renderActual(C) {
   const li = [];
   if (kind === 'sheet') li.push('받은 브랜드 실적표(백만원)입니다. 칸을 누르면 같은 월의 전표 합계 내역을 볼 수 있습니다 (실적표와 반올림·분류 차이가 있을 수 있음).');
   else {
-    li.push('전표 합계 기준입니다. <b>식재료원가</b>는 원재료비 계정(42910119·42910123)이 있는 달은 그 합계입니다. 없는 달은 다른 계정에서 역산한 값이라 <b>정확하지 않습니다</b>(영업이익도 영향) — 원재료비 계정을 포함해 그 달 전표를 다시 올려야 합니다. 매출은 매출 앱 값입니다.');
+    li.push('전표 합계 기준입니다. <b>식재료원가</b>는 원재료비 계정(42910119·42910123)이 있는 달은 그 합계입니다. 없는 달은 다른 계정에서 역산한 값이라 <b>정확하지 않습니다</b>(영업이익도 영향) — 원재료비 계정을 포함해 그 달 전표를 다시 올려야 합니다. 브랜드 전체의 매출은 전표에 매출 계정이 있는 달은 전표, 없는 달은 매출 앱 값입니다.');
     if (kind === 'store' || kind === 'stores') li.push('매출은 매출 앱(store_sales) 기준 순매출(÷1.1)입니다. 매장 단위에는 영업외·법인세를 넣지 않았습니다. <b>브랜드·법인 안분비</b>는 그 달 안분 전표 합계(법인 = 텍스트에 EP, 브랜드 = 그 밖의 비매장)를 매장 순매출 비율로 나눈 값이고, <b>안분 후 영업이익</b> = 영업이익 − 두 안분비입니다 (영업이익 줄을 누르면 안분비 줄이 접힙니다).');
     const un = Object.keys((S.gl[S.acScope] || {}).unmapped || {});
     if (un.length) li.push(`<span style="color:var(--crit)">계정 매핑이 없는 전표가 있습니다 (${un.join(', ')}) — gl_acct_map 에 추가해야 반영됩니다.</span>`);
