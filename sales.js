@@ -355,6 +355,8 @@ function buildSelectors() {
   $('toPlanBtn').href = '../labor/';
 }
 
+// 폐점 매장 숨김 판정 (ot-seed.js otHidden) — 그 달 매출이 있으면 보인다
+const salesHidden = (code, ym) => otHidden(code, ym, [...(SALES[code] || new Map())].some(([d, v]) => d.startsWith(ym) && v > 0));
 // 해당 월 실적이 있는 마지막 일자 (브랜드 공통 기준일)
 function lastActualDate(ym) {
   let last = null;
@@ -438,7 +440,7 @@ function brandMethodNote(run, ym, rows) {
   const parts = [`<b>${mm}월 예상 ${eok1(fcT)}</b>`];
   if (fg) parts.push(`동일매장 전년 대비 <b style="color:${growColor(fg.g)}">${pct(fg.g)}</b>`);
   if (w) parts.push(`날씨 보정 <b style="color:${signColor(w.effect)}">${pct(w.effect * 100)}</b> <span style="color:var(--muted2)">(기온 평년 대비 ${sg(w.anom)}℃ 전망)</span>`);
-  const cl = Object.keys(OT_CLOSE_FROM).filter(c => run.daily.stores[c] && OT_CLOSE_FROM[c].slice(0, 7) <= ym);
+  const cl = Object.keys(OT_CLOSE_FROM).filter(c => run.daily.stores[c] && OT_CLOSE_FROM[c].slice(0, 7) === ym);
   if (cl.length) parts.push('특이: ' + cl.map(c => `${OT_DATA[c].name.replace(/점$/, '')}점 폐점(${+OT_CLOSE_FROM[c].slice(5, 7)}/${+OT_CLOSE_FROM[c].slice(8)}~)`).join(', '));
   // 자세한 근거는 마우스를 올리면 (화면은 짧게)
   const tip = `실적 ${through.slice(5).replace('-', '/')}까지의 요일별 값 × 전년 ${mm}월/${pm}월 계절비(평균 ${sr != null ? sr.toFixed(2) : '-'})` +
@@ -486,8 +488,9 @@ function renderBrand() {
   $('brandNote').innerHTML = note.html; $('brandNote').title = note.tip;
   const ssg = sameStoreGrowth(ym, asOf);
   const vsT = fcT ? (landT / fcT - 1) * 100 : 0;
+  const shown = rows.filter(r => !salesHidden(r.code, ym));
   $('brandKpis').innerHTML = `
-    <div><div class="k">월초 예상 매출</div><div class="v">${eok1(fcT)}</div><div class="s">18개 매장 · 확정 v${run.version}</div></div>
+    <div><div class="k">월초 예상 매출</div><div class="v">${eok1(fcT)}</div><div class="s">${shown.length}개 매장 · 확정 v${run.version}</div></div>
     <div><div class="k">현재 예상 매출</div><div class="v">${eok1(landT)}</div><div class="s">예측 대비 <b style="color:${signColor(vsT)}">${vsT >= 0 ? '+' : ''}${vsT.toFixed(1)}%</b> · 누적 매출 ${asOf ? eok1(actT) : '—'}</div></div>
     <div><div class="k">동일매장 성장율</div><div class="v" style="color:${ssg ? growColor(ssg.g) : 'inherit'}">${ssg ? (ssg.g >= 0 ? '+' : '') + ssg.g.toFixed(1) + '%' : '—'}</div>
       <div class="s">${ssg ? `전년 ${ssg.from.slice(5).replace('-', '/')}~${ssg.to.slice(5).replace('-', '/')} (요일 맞춤·공휴일 제외) · ${ssg.n}개점` : '실적 업로드 대기'}</div></div>
@@ -506,7 +509,7 @@ function renderBrand() {
       <colgroup><col style="width:190px"><col style="width:120px"><col style="width:110px"><col style="width:120px"><col style="width:170px"><col style="width:120px"></colgroup>
       <thead><tr><th>매장</th><th>월초 예상매출</th><th>누적 매출</th><th>현재 예상매출</th><th>오차율</th><th>동일매장 성장율</th></tr></thead>
       <tbody>
-      ${rows.map(r => `<tr data-code="${r.code}" style="cursor:pointer">
+      ${shown.map(r => `<tr data-code="${r.code}" style="cursor:pointer">
         <td>${r.name} <span style="color:var(--muted2);font-size:11px">${r.code}</span></td>
         <td style="text-align:right">${eok(r.fc)}</td>
         <td style="text-align:right">${asOf ? eok(r.act) : '—'}</td>
@@ -561,7 +564,7 @@ function exportBrandDailyXlsx() {
   const run = getRun(ym);
   const asOf = lastActualDate(ym);
   const dates = monthDates(ym);
-  const codes = Object.keys(OT_DATA).sort(); // 매장코드 순 — brandTable과 동일 정렬
+  const codes = Object.keys(OT_DATA).filter(c => !salesHidden(c, ym)).sort(); // 매장코드 순 — brandTable과 동일 정렬
   const storeLabel = code => {
     const name = OT_DATA[code].name.replace(/\(신규\)/, '');
     return (PREMIER.has(code) ? '로운샤브 프리미엄 ' : '로운 ') + name + '점';
@@ -596,6 +599,7 @@ document.getElementById('brandExportBtn')?.addEventListener('click', exportBrand
 
 // ---------- V2 매장 일별 캘린더 ----------
 function renderDaily() {
+  otHideOptions($('dailyStore'), c => c !== '__ALL__' && salesHidden(c, $('dailyMonth').value));
   const sel = $('dailyStore').value || '__ALL__';
   const isBrand = sel === '__ALL__';
   const code = isBrand ? null : sel;
@@ -605,7 +609,7 @@ function renderDaily() {
   // 일별 접근자 — 브랜드 선택 시 전 매장 합계
   const fDay = d => { if (!run) return 0; let t = 0; for (const c of codes) { const s = run.daily.stores[c]; if (s) t += (s.daily[d] || 0); } return t; };
   const actDay = d => { let t = 0; for (const c of codes) { const mm = SALES[c]; if (mm) t += (mm.get(d) || 0); } return t; };
-  const f = run ? (isBrand ? { src: `${codes.length}개 매장 합계` } : run.daily.stores[code]) : null;
+  const f = run ? (isBrand ? { src: `${codes.filter(c => !salesHidden(c, ym)).length}개 매장 합계` } : run.daily.stores[code]) : null;
   const m = SALES[code] || new Map();
   const dates = monthDates(ym);
   const prevYearYm = shiftYm(ym, -12);
@@ -736,6 +740,8 @@ function weeksOfYear(y) {
 }
 
 function renderWeekly() {
+  // 연 단위 화면: 폐점한 해까지는 과거 확인용으로 보이고, 다음 해부터 숨긴다
+  otHideOptions($('wkStore'), c => otHidden(c, ($('wkYear').value || new Date().getFullYear()) + '-01', [...(SALES[c] || new Map()).keys()].some(d => d.startsWith(String($('wkYear').value)))));
   const code = $('wkStore').value || Object.keys(OT_DATA)[0];
   const year = +($('wkYear').value || new Date().getFullYear());
   const m = SALES[code] || new Map();
@@ -876,7 +882,7 @@ async function renderAcc() {
   }
 
   // 매장별 지표
-  const rows = Object.entries(st).map(([code, f]) => {
+  const rows = Object.entries(st).filter(([code]) => !salesHidden(code, ym)).map(([code, f]) => {
     const ps = pairs.filter(p => p.code === code);
     const sa = ps.reduce((t, p) => t + p.a, 0), sf2 = ps.reduce((t, p) => t + p.f, 0);
     const sad = ps.reduce((t, p) => t + Math.abs(p.a - p.f), 0);

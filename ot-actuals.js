@@ -35,6 +35,7 @@ function buildFbControls() {
 
 async function loadFeedback() {
   buildFbControls();
+  otHideOptions($('fbStore'), c => otHidden(c, $('fbMonth').value));
   const code = $('fbStore').value, ym = $('fbMonth').value;
   const s = OT_DATA[code];
   const box = $('fbBody');

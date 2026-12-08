@@ -783,6 +783,7 @@ async function renderDash() {
 }
 
 // ---------- S5 기준정보 ----------
+const otThisYm = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 function renderRef() {
   if (!gradeCost) return; // 단가 미로드(비-planner) 방어
   let gh = '<table><colgroup><col><col style="width:130px"><col style="width:120px"></colgroup><thead><tr><th>직급</th><th>월 표준 인건비(원)</th><th>월 직책수당(원)</th></tr></thead><tbody>';
@@ -800,6 +801,7 @@ function renderRef() {
   let ch = '<table><colgroup><col style="width:110px"><col style="width:90px"><col style="width:80px"><col></colgroup>' +
     '<thead><tr><th>매장</th><th>실질시급</th><th>공휴일지수</th><th>정직원 구성(8월)</th></tr></thead><tbody>';
   for (const [code, s] of Object.entries(OT_DATA)) {
+    if (otHidden(code, otThisYm())) continue;
     const st = OT_STAFF0[code] || {};
     const txt = GRADE_ORDER.filter(g => st[g]).map(g => `${g}${st[g] > 1 ? '×' + st[g] : ''}`).join(' · ');
     ch += `<tr><td>${s.name}</td><td>${won(s.effBase)}</td><td>×${s.hol.toFixed(2)}</td><td style="text-align:left;white-space:normal">${txt}</td></tr>`;
@@ -813,6 +815,7 @@ function renderAdjTable() {
   const box = $('adjTable'); if (!box) return;
   let h = '<table><colgroup><col style="width:150px"><col><col style="width:150px"></colgroup><thead><tr><th>매장명</th><th>특이사항</th><th>보정시간(월, h)</th></tr></thead><tbody>';
   for (const [code, s] of Object.entries(OT_DATA)) {
+    if (otHidden(code, otThisYm())) continue;
     const a = OT_ADJ[code] || { note: '', hours: 0 };
     h += `<tr><td>${s.name}</td><td><input type="text" data-adjnote="${code}" value="${adjEsc(a.note)}" placeholder="예) 반합 사용으로 조리 인원 증가" style="width:100%;height:32px;font-size:14px;padding:0 8px;text-align:left"></td>` +
       `<td><input type="number" step="1" data-adjh="${code}" value="${a.hours || ''}" placeholder="0"></td></tr>`;
@@ -823,6 +826,7 @@ $('saveAdjBtn').onclick = async () => {
   const msg = $('adjMsg'); msg.className = 'plan-msg'; msg.textContent = '저장 중…';
   const rows = [], del = [];
   for (const code of Object.keys(OT_DATA)) {
+    if (!document.querySelector(`[data-adjnote="${code}"]`)) continue;   // 폐점으로 표에서 뺀 매장은 저장값을 그대로 둔다
     const note = (document.querySelector(`[data-adjnote="${code}"]`).value || '').trim(), hours = +document.querySelector(`[data-adjh="${code}"]`).value || 0;
     if (note || hours) rows.push({ store_code: code, note: note || null, adj_hours: hours, updated_at: new Date().toISOString() }); else del.push(code);
   }
@@ -858,7 +862,8 @@ async function buildPlanInputs() {
     m++; if (m > 12) { m = 1; y++; } if (y === 2028) break;
   }
   sel.value = 'RU019'; msel.value = defaultYm();
-  loadStaff('RU019');
+  otHideOptions(sel, c => otHidden(c, msel.value));
+  loadStaff(sel.value);
   await syncMsalesFromForecast();
 }
 function defaultYm() { // 이번 달 (2026-10-02 사용자 피드백 — 처음 열면 다음 달이 아니라 지금 달로)
@@ -904,6 +909,9 @@ async function onStoreChange() {
 }
 sel.onchange = onStoreChange;
 msel.onchange = async () => {
+  const before = sel.value;
+  otHideOptions(sel, c => otHidden(c, msel.value));
+  if (sel.value !== before) loadStaff(sel.value);
   await syncMsalesFromForecast();
   // 월을 바꿨을 때 적용되는 맨파워가 달라지면(다른 업로드 월 또는 기본값) 그 구성으로 다시 채운다. 같은 출처면 입력값 유지.
   const r = rosterFor(sel.value, msel.value);

@@ -16,6 +16,8 @@ const INT_INC_EST = 1250000, FIN_COST_EST = 20250000;
 const MANUAL_NOTE = '표에서 직접 입력';   // 표 칸에서 직접 고친 특이비용은 이 메모의 한 줄로 모은다
 const FOOD_TAX_PCT = 0.008;   // 의제매입세액 공제액 — 순매출의 0.8% (원본 손익표가 전 매장 -0.8%) — 가정, 값이 바뀌면 여기만 고친다
 const STORES = Object.keys(OT_DATA);
+// 화면에 보일 매장 — 폐점 다음 달부터 제외(그 달 매출이 있으면 보인다). 합계 계산은 STORES 전체
+const visStores = () => STORES.filter(c => !otHidden(c, S.ym, !!(S.C && S.C.store[c] && Math.round(S.C.store[c].sales))));
 const sname = c => ((OT_DATA[c] && OT_DATA[c].name) || c).replace(/\s*\(신규\)\s*/g, '');   // 화면에는 매장명만 (신규 표기 제외)
 
 const shiftYm = (ym, n) => { const [y, m] = ym.split('-').map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; };
@@ -401,6 +403,7 @@ function renderAll() {
   $('plPickWrap').hidden = !((S.tab === 'store' || S.tab === 'fcst' || S.tab === 'fb') && S.scope === 'one');
   if (!S.D) return;
   const C = computeAll();
+  otHideOptions($('adjScope'), c => c !== 'brand' && otHidden(c, S.ym, !!(C.store[c] && Math.round(C.store[c].sales))));
   S.C = C;
   renderBrand(C); renderStore(C); renderFcst(); renderFb(); renderSubmit(); renderActual(C); renderNotes(C); renderAdjust();
   document.querySelectorAll('td.nm[data-fold]').forEach(td => {
@@ -469,14 +472,15 @@ function renderBrand(C) {
 const ymLabel = ym => `${ym.slice(2, 4)}년${+ym.slice(5)}월`;
 function renderStore(C) {
   const one = S.scope === 'one';
-  if (!S.pick || !C.store[S.pick]) S.pick = STORES[0];
+  const vs = visStores();
+  if (!vs.includes(S.pick)) S.pick = vs[0];
   const pickSel = $('plPick');
-  if (pickSel.options.length !== STORES.length) pickSel.innerHTML = STORES.map(c => `<option value="${c}">${esc(sname(c))}</option>`).join('');
+  if (pickSel.options.length !== vs.length) pickSel.innerHTML = vs.map(c => `<option value="${c}">${esc(sname(c))}</option>`).join('');
   pickSel.value = S.pick;
   // 매장 선택: 비고 | 로운(브랜드 전체) | 같은 모델 합계 | 선택 매장 — 열을 붙여서 한눈에 비교
   const mk = storeModel(S.pick);
   const colsDef = one ? [['sum', '로운', '', C.total], ['model', MODEL_NAME[mk], '모델', C.model[mk]], [S.pick, sname(S.pick), S.pick, C.store[S.pick]]]
-                      : [['sum', '로운', '', C.total], ...STORES.map(c => [c, sname(c), c, C.store[c]])];
+                      : [['sum', '로운', '', C.total], ...vs.map(c => [c, sname(c), c, C.store[c]])];
   const cw = one ? 128 : 112, pw = one ? 62 : 60;
   const W = 250 + colsDef.length * (cw + pw);
   let h = `<table class="pnl" style="${one ? `width:${W}px` : `width:100%;min-width:${W}px`}"><colgroup><col style="width:250px">${colsDef.map(() => `<col style="width:${cw}px"><col style="width:${pw}px">`).join('')}</colgroup><thead>` +
@@ -535,12 +539,13 @@ function renderFcst() {
   if (act && box.contains(act) && (act.tagName === 'TEXTAREA' || act.tagName === 'INPUT')) return;   // 입력 중에는 다시 그리지 않는다 (쓰던 글이 사라지지 않게)
   const F = computeForecast(); S.F = F;
   const one = S.scope === 'one';
-  if (!S.pick || !F.store[S.pick]) S.pick = STORES[0];
-  const filled = STORES.filter(fcFilled).length;
-  $('fcStat').innerHTML = `${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 · 점장님 예상 입력 <b>${filled} / ${STORES.length}</b>개 매장${one ? '' : ' — 매장 이름을 누르면 그 매장 입력 화면으로 이동합니다.'}`;
+  const vs = visStores();
+  if (!vs.includes(S.pick)) S.pick = vs[0];
+  const filled = vs.filter(fcFilled).length;
+  $('fcStat').innerHTML = `${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 · 점장님 예상 입력 <b>${filled} / ${vs.length}</b>개 매장${one ? '' : ' — 매장 이름을 누르면 그 매장 입력 화면으로 이동합니다.'}`;
   const mk = storeModel(S.pick);
   const colsDef = one ? [['sum', '로운', '합계', F.total], ['model', MODEL_NAME[mk], '모델', F.model[mk]], [S.pick, sname(S.pick), S.pick, F.store[S.pick]]]
-                      : [['sum', '로운', '합계', F.total], ...STORES.map(c => [c, sname(c), c, F.store[c]])];
+                      : [['sum', '로운', '합계', F.total], ...vs.map(c => [c, sname(c), c, F.store[c]])];
   const cw = one ? 128 : 112, pw = one ? 62 : 60, planW = 380;
   const W = 250 + colsDef.length * (cw + pw) + (one ? planW : 0);
   // EBG 제목: 계획 글과 같은 표(pnl_store_forecast)에 매장·월별로 'ebg_title' 코드로 저장
@@ -658,6 +663,7 @@ function renderFb() {
   }
   if (S.fb.state !== 'ready') return;
   const { M, filled, useSnap } = fbModel();
+  if (!visStores().includes(S.pick)) S.pick = visStores()[0];
   const one = S.scope === 'one', key = one ? S.pick : 'sum', nFilled = filled.length;
   const hasAct = S.fb.nVoucher > 0, ymL = `${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월`;
   const snapTxt = useSnap ? `저장된 스냅샷 (${new Date(S.fb.snapAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })})` : '<span style="color:var(--warn)">저장된 스냅샷 없음 — 지금 다시 계산한 값</span>';
@@ -682,7 +688,7 @@ function renderFb() {
 
   // ----- 맨 아래: 차이 5백만원 이상 계정 → 차이 원인 기술 -----
   const items = [];
-  if (hasAct) for (const c of (one ? [S.pick] : STORES)) {
+  if (hasAct) for (const c of (one ? [S.pick] : visStores())) {
     const ok = fcFilled(c);
     for (const a of rows) {
       if (!fcEditable(a)) continue;

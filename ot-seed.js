@@ -16,6 +16,15 @@ const OT_CLOSED_ACTUAL = {
 // 폐점 예정 매장 — 값 = 폐점 첫날(그 전날이 마지막 영업일). 이 날짜부터 휴점으로 보고 예상매출·인원 계획에서 뺀다.
 // 로운 신촌점: 2026-11-01까지 영업, 11-02부터 폐점 (사용자 확정 2026-10-27)
 const OT_CLOSE_FROM = { RU019: '2026-11-02' };
+// 폐점 매장은 폐점한 달까지만 화면에 보이고 다음 달부터 숨긴다. 그 달에 매출이 있으면 계속 보인다. (합계 계산에는 영향 없음 — 표시만)
+function otHidden(code, ym, hasSales) { const cf = OT_CLOSE_FROM[code]; return !!cf && !!ym && !hasSales && String(ym) > cf.slice(0, 7); }
+// 매장 선택 목록에서 그 달에 숨길 매장을 감춘다. 숨긴 매장이 선택돼 있으면 보이는 첫 항목으로 바꾼다
+function otHideOptions(select, hiddenFn) {
+  if (!select) return;
+  for (const o of select.options) o.hidden = o.disabled = !!hiddenFn(o.value);
+  const cur = select.options[select.selectedIndex];
+  if (cur && cur.disabled) { const first = [...select.options].find(o => !o.disabled); if (first) select.value = first.value; }
+}
 // 신규 오픈 매장 — 값 = 오픈 첫날. 그 전 날짜는 휴점으로 보고 매출·인원 계획·고정비(일할)에서 뺀다.
 // 로운샤브 프리미엄 롯데몰 수지점(RU047): 2026-11-24 오픈 예정 (사용자 확정 2026-10-29)
 const OT_OPEN_FROM = { RU047: '2026-11-24' };
