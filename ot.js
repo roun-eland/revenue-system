@@ -383,6 +383,7 @@ function showView(v) {
   // M2 화면은 진입 시 로드 (ot-actuals.js)
   if (v === 'feedback' && typeof loadFeedback === 'function') loadFeedback();
   if (v === 'actual' && typeof initActualViews === 'function') initActualViews();
+  if (v === 'presched' && typeof initPresched === 'function') initPresched();
 }
 document.querySelectorAll('#otNav button').forEach(b => {
   if (!b.disabled) b.onclick = () => showView(b.dataset.view);

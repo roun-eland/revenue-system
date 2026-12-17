@@ -1,0 +1,295 @@
+// 로운 생산성 — 사전 스케줄 1단계 (2026-12-17): 스케줄 종합현황 + 업로드·매장진단 + 기준 안내
+// 매장이 다음 주 스케줄을 실제 등록하기 전에 올리면 목표 시간과 비교해 적정/부적정을 판정한다. (승인·사유·이행 비교는 2·3단계)
+//  · 1차 목표 = 목표 생산성 곡선(labor-calc.js prodTargetAt) 기준 허용 시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준)
+//  · 2차 목표 = 브랜드 최종 경영목표 곡선(prodMgmtAt)
+//  · 판정: 1차 목표 대비 0% 이하 양호 / +10% 이하 개선필요 / +10~15% 즉시개선 / ±15% 이상 또는 전주 사용시간 대비 ±15% 이상 확인필요(승인 불가)
+//  · 저장: ot_sched_weeks(주·예상 매출 수정값·업로드 시각) + ot_sched_days(일·파트별 시간 합계). 사람 이름·사번은 저장하지 않는다.
+// 의존: ot.js(sb, $, won, SF_RUNS, OT_DATA), labor-calc.js(prodTargetAt, prodMgmtAt, lcAddDay), ot-seed.js(OT_CLOSE_FROM, OT_OPEN_FROM, otHidden), vendor/xlsx
+
+const PS = { hiRed: 0.10, check: 0.15, fohShare: 0.55, weekDow: 1 /* 월요일 시작 */ };
+const PS_ST = {
+  bad:   { label: '즉시개선', c: '#b32d2d', bg: '#fdecea', ord: 1 },
+  check: { label: '확인필요', c: '#6b3fb0', bg: '#efe8fa', ord: 0 },
+  warn:  { label: '개선필요', c: '#b35a10', bg: '#fdf1e3', ord: 2 },
+  good:  { label: '양호',     c: '#2d7a0b', bg: '#e6f5d6', ord: 3 },
+  wait:  { label: '업로드 대기', c: '#555', bg: '#eee', ord: 4 },
+  none:  { label: '미등록',   c: '#888', bg: '#f3f3f3', ord: 5 }
+};
+const PS_S = { week: null, tab: 'sum', store: null, data: null, parsed: { foh: null, boh: null } };
+const psFmtD = s => `${+s.slice(5, 7)}/${+s.slice(8)}`;
+const psDow = s => new Date(s + 'T00:00:00').getDay();
+const psWd = s => '일월화수목금토'[psDow(s)];
+const psPct = v => (v >= 0 ? '+' : '') + (v * 100).toFixed(0) + '%';
+const psH = v => (v >= 0 ? '+' : '') + Math.round(v).toLocaleString('ko-KR') + 'h';
+const psMedian = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : 0; };
+const psTodayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const psMonday = s => lcAddDay(s, -((psDow(s) - PS.weekDow + 7) % 7));
+const psWeekDates = ws => Array.from({ length: 7 }, (_, i) => lcAddDay(ws, i));
+
+function psStores(ws) {
+  const we = lcAddDay(ws, 6);
+  return Object.keys(OT_DATA).filter(c => !otHidden(c, ws.slice(0, 7)) && !(OT_OPEN_FROM[c] && OT_OPEN_FROM[c] > we) && !(OT_CLOSE_FROM[c] && OT_CLOSE_FROM[c] <= ws));
+}
+
+// ---------- 데이터 로드 ----------
+async function psLoad(ws) {
+  const dates = psWeekDates(ws), prevStart = lcAddDay(ws, -7), recentFrom = lcAddDay(ws, -56);
+  const [w, d, prev, rec] = await Promise.all([
+    sb.from('ot_sched_weeks').select('*').eq('week_start', ws),
+    sb.from('ot_sched_days').select('*').gte('work_date', dates[0]).lte('work_date', dates[6]).limit(2000),
+    sb.from('ot_labor_daily').select('store_code,work_date,mate_mh,ft_mh').gte('work_date', prevStart).lt('work_date', ws).limit(2000),
+    sb.from('ot_sales_daily').select('store_code,sales_date,total').gte('sales_date', recentFrom).lt('sales_date', ws).limit(5000)
+  ]);
+  if (w.error) throw new Error('ot_sched_weeks: ' + w.error.message);
+  if (d.error) throw new Error('ot_sched_days: ' + d.error.message);
+  const weeks = {}; (w.data || []).forEach(r => weeks[r.store_code] = r);
+  const days = {}; (d.data || []).forEach(r => { ((days[r.store_code] = days[r.store_code] || {})[r.part] = days[r.store_code][r.part] || {})[r.work_date] = r; });
+  const prevH = {}; (prev.data || []).forEach(r => prevH[r.store_code] = (prevH[r.store_code] || 0) + (+r.mate_mh || 0) + (+r.ft_mh || 0));
+  const recent = {}; (rec.data || []).forEach(r => { if (+r.total > 0) ((recent[r.store_code] = recent[r.store_code] || {})[psDow(r.sales_date)] = recent[r.store_code][psDow(r.sales_date)] || []).push(+r.total); });
+  PS_S.data = { ws, dates, weeks, days, prevH, recent };
+}
+
+// 일 예상 매출 = 매장이 고친 값 > 확정 예측 > 최근 같은 요일 중앙값
+function psExpected(code, date) {
+  const D = PS_S.data, ed = D.weeks[code] && D.weeks[code].exp_sales && D.weeks[code].exp_sales[date];
+  if (ed != null && ed !== '') return { v: +ed, src: 'edit' };
+  const ym = date.slice(0, 7), run = (typeof SF_RUNS !== 'undefined' ? SF_RUNS : []).find(r => r.ym === ym && r.kind === '확정');
+  const f = run && run.daily && run.daily.stores && run.daily.stores[code] && run.daily.stores[code].daily && run.daily.stores[code].daily[date];
+  if (f != null) return { v: +f, src: 'forecast' };
+  const arr = D.recent[code] && D.recent[code][psDow(date)];
+  if (arr && arr.length) return { v: psMedian(arr.slice(-4)), src: 'recent' };
+  return { v: 0, src: 'none' };
+}
+
+// ---------- 진단 ----------
+function psDiag(code) {
+  const D = PS_S.data, dates = D.dates;
+  const exp = dates.map(d => psExpected(code, d));
+  const salesWeek = exp.reduce((t, e) => t + e.v, 0), nOpen = exp.filter(e => e.v > 0).length;
+  const x = nOpen ? salesWeek / nOpen / 1e6 : 0;
+  const t1 = x > 0 ? salesWeek / prodTargetAt(x) : 0, t2 = x > 0 ? salesWeek / prodMgmtAt(x) : 0;
+  const pd = D.days[code] || {}, hasFoh = !!pd.foh, hasBoh = !!pd.boh;
+  const sumPart = p => dates.reduce((t, d) => { const r = pd[p] && pd[p][d]; return t + (r ? (+r.ft_h || 0) + (+r.mate_h || 0) + (+r.mate_ot_h || 0) : 0); }, 0);
+  const foh = sumPart('foh'), boh = sumPart('boh'), plan = foh + boh;
+  const otSum = ['foh', 'boh'].reduce((t, p) => t + dates.reduce((s, d) => s + (pd[p] && pd[p][d] ? +pd[p][d].mate_ot_h || 0 : 0), 0), 0);
+  const prev = D.prevH[code] || 0;
+  const gap = t1 > 0 && plan > 0 ? plan / t1 - 1 : null, wow = prev > 0 && plan > 0 ? plan / prev - 1 : null;
+  let st = 'none', why = '';
+  if (!hasFoh && !hasBoh) { st = 'none'; why = '스케줄 미업로드'; }
+  else if (!hasFoh || !hasBoh) { st = 'wait'; why = (hasFoh ? '주방' : '홀') + ' 스케줄 업로드 대기'; }
+  else if (t1 <= 0) { st = 'wait'; why = '예상 매출 없음'; }
+  else if (gap <= -PS.check) { st = 'check'; why = `1차목표 대비 ${psPct(gap)} — 운영 불가 수준의 과소 스케줄`; }
+  else if (gap >= PS.check) { st = 'check'; why = `1차목표 대비 ${psPct(gap)} — 과대 스케줄`; }
+  else if (wow != null && Math.abs(wow) >= PS.check) { st = 'check'; why = `전주 사용시간 대비 ${psPct(wow)}`; }
+  else if (gap > PS.hiRed) { st = 'bad'; why = `1차목표 대비 ${psPct(gap)} (${psH(plan - t1)})`; }
+  else if (gap > 0) { st = 'warn'; why = `1차목표 대비 ${psPct(gap)} (${psH(plan - t1)})`; }
+  else { st = 'good'; why = `1차목표 대비 ${psPct(gap)} (${psH(plan - t1)})`; }
+  const tF = t1 * PS.fohShare, tB = t1 * (1 - PS.fohShare);
+  return { code, name: OT_DATA[code].name, exp, salesWeek, nOpen, x, t1, t2, hasFoh, hasBoh, foh, boh, plan, ot: otSum, prev, gap, wow, st, why,
+    gF: hasFoh && t1 ? foh - tF : null, gB: hasBoh && t1 ? boh - tB : null, gAll: plan && t1 ? plan - t1 : null, fohAt: (D.weeks[code] || {}).foh_at, bohAt: (D.weeks[code] || {}).boh_at };
+}
+
+// ---------- 화면 뼈대 ----------
+function psCss() {
+  if (document.getElementById('psCss')) return;
+  const s = document.createElement('style'); s.id = 'psCss';
+  s.textContent = `.ps-tabs{display:flex;gap:6px;margin:0 0 14px;flex-wrap:wrap}.ps-tabs button{height:32px;padding:0 14px;border:1px solid var(--line);background:var(--surface);border-radius:16px;font-size:13px;cursor:pointer}
+.ps-tabs button.on{background:#2f3030;color:#fff;border-color:#2f3030}.ps-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 14px}
+.ps-card{border-radius:4px;padding:12px 14px;text-align:center;border:1px solid var(--line)}.ps-card b{display:block;font-size:24px}.ps-card span{font-size:12px}
+.ps-bar{position:relative;height:16px;border-radius:8px;overflow:hidden;display:flex;margin:26px 0 30px}.ps-bar i{display:block;height:100%}
+.ps-mk{position:absolute;top:-6px;width:3px;height:28px;background:#131518}.ps-tick{position:absolute;top:22px;font-size:11px;color:#555;transform:translateX(-50%);white-space:nowrap}
+.ps-badge{display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;font-weight:700}.ps-t{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+.ps-t th{background:var(--surface-1,#f6f6f6);padding:6px 6px;text-align:right;font-weight:600;color:#555;border-bottom:1px solid var(--line);white-space:normal;vertical-align:bottom}.ps-t td{padding:7px 6px;text-align:right;border-bottom:1px solid #eee;word-break:keep-all}
+.ps-t th.l,.ps-t td.l{text-align:left}.ps-t tr.rowlink{cursor:pointer}.ps-t tr.rowlink:hover{background:#f7f9f4}.ps-pos{color:#b32d2d;font-weight:700}.ps-neg{color:#2d7a0b;font-weight:700}
+.ps-in{height:28px;width:92px;text-align:right;font-size:13px;padding:0 6px}.ps-note{font-size:12px;color:#666;line-height:1.7}.ps-warn{background:#fff8d6;border:1px solid #e8d675;padding:8px 12px;border-radius:4px;font-size:12px;margin:0 0 12px}
+@media(max-width:840px){.ps-cards{grid-template-columns:1fr 1fr}}`;
+  document.head.appendChild(s);
+}
+function psBuild() {
+  const root = $('psRoot'); if (!root || root.dataset.built) return;
+  root.dataset.built = '1'; psCss();
+  const today = psTodayStr(), cur = psMonday(today), opts = [];
+  for (let i = -3; i <= 4; i++) { const ws = lcAddDay(cur, i * 7); opts.push(`<option value="${ws}">${psFmtD(ws)}(월) ~ ${psFmtD(lcAddDay(ws, 6))}(일)${i === 1 ? ' · 다음 주' : i === 0 ? ' · 이번 주' : ''}</option>`); }
+  root.innerHTML = `
+    <div class="ps-tabs" id="psTabs"><button data-t="sum" class="on">스케줄 종합현황</button><button data-t="up">업로드 · 매장진단</button><button data-t="guide">기준 안내</button></div>
+    <div class="plan-actions" style="margin:0 0 14px"><label class="fld" style="min-width:230px">주차<select id="psWeek">${opts.join('')}</select></label>
+      <label class="fld" id="psStoreWrap" style="min-width:190px" hidden>매장<select id="psStore"></select></label></div>
+    <div id="psBody"></div>`;
+  $('psWeek').value = lcAddDay(cur, 7); PS_S.week = $('psWeek').value;
+  $('psWeek').onchange = () => { PS_S.week = $('psWeek').value; PS_S.parsed = { foh: null, boh: null }; psRefresh(); };
+  $('psStore').onchange = () => { PS_S.store = $('psStore').value; PS_S.parsed = { foh: null, boh: null }; psRender(); };
+  $('psTabs').querySelectorAll('button').forEach(b => b.onclick = () => { PS_S.tab = b.dataset.t; psRender(); });
+}
+async function initPresched() {
+  psBuild();
+  if (!PS_S.data) await psRefresh(); else psRender();
+}
+async function psRefresh() {
+  const body = $('psBody'); body.innerHTML = '<p class="dnote">불러오는 중…</p>';
+  try { await psLoad(PS_S.week); } catch (e) { body.innerHTML = `<p class="plan-msg err">불러오지 못했습니다: ${e.message}</p>`; return; }
+  const st = psStores(PS_S.week), sel = $('psStore');
+  const keep = PS_S.store && st.includes(PS_S.store) ? PS_S.store : st[0];
+  sel.innerHTML = st.map(c => `<option value="${c}">${OT_DATA[c].name}</option>`).join(''); sel.value = keep; PS_S.store = keep;
+  psRender();
+}
+function psRender() {
+  document.querySelectorAll('#psTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === PS_S.tab));
+  $('psStoreWrap').hidden = PS_S.tab !== 'up';
+  if (!PS_S.data) return;
+  if (PS_S.tab === 'sum') psRenderSum(); else if (PS_S.tab === 'up') psRenderUp(); else psRenderGuide();
+}
+
+// ---------- ① 종합현황 ----------
+let psFilter = { st: 'all', q: '' };
+function psRenderSum() {
+  const ws = PS_S.week, rows = psStores(ws).map(psDiag);
+  const cnt = k => rows.filter(r => r.st === k).length;
+  const done = rows.filter(r => r.st !== 'none' && r.st !== 'wait' && r.t1 > 0);
+  const bPlan = done.reduce((t, r) => t + r.plan, 0), bT1 = done.reduce((t, r) => t + r.t1, 0), bT2 = done.reduce((t, r) => t + r.t2, 0), bSales = rows.reduce((t, r) => t + r.salesWeek, 0);
+  const g = bT1 ? bPlan / bT1 - 1 : null, axisMax = bT1 * 1.25 || 1, pos = v => Math.min(100, v / axisMax * 100).toFixed(1);
+  const card = k => `<div class="ps-card" style="background:${PS_ST[k].bg};color:${PS_ST[k].c}"><b>${cnt(k)}</b><span>${PS_ST[k].label}</span></div>`;
+  const bar = bT1 ? `<div class="ps-bar"><i style="width:${pos(bT1)}%;background:#cfe9bf"></i><i style="width:${pos(bT1 * 1.10) - pos(bT1)}%;background:#fbe7a8"></i><i style="width:${pos(bT1 * 1.15) - pos(bT1 * 1.10)}%;background:#f5c0b8"></i><i style="flex:1;background:#e3dcf3"></i>
+      <span class="ps-mk" style="left:${pos(bPlan)}%"></span>
+      <span class="ps-tick" style="left:${pos(bT2)}%">2차목표 ${won(bT2)}</span><span class="ps-tick" style="left:${pos(bT1)}%">1차목표 ${won(bT1)}</span><span class="ps-tick" style="left:${pos(bT1 * 1.10)}%;top:-20px">+10% ${won(bT1 * 1.10)}</span><span class="ps-tick" style="left:${pos(bT1 * 1.15)}%">확인필요선 +15%</span></div>` : '';
+  const vis = rows.filter(r => (psFilter.st === 'all' || r.st === psFilter.st) && (!psFilter.q || r.name.includes(psFilter.q))).sort((a, b) => PS_ST[a.st].ord - PS_ST[b.st].ord || b.salesWeek - a.salesWeek);
+  const gapCell = v => v == null ? '<span style="color:#bbb">-</span>' : `<span class="${v > 0.5 ? 'ps-pos' : v < -0.5 ? 'ps-neg' : ''}">${psH(v)}</span>`;
+  const trs = vis.map(r => `<tr class="rowlink" data-code="${r.code}"><td class="l"><b>${r.name}</b></td><td><span class="ps-badge" style="background:${PS_ST[r.st].bg};color:${PS_ST[r.st].c}">${PS_ST[r.st].label}</span></td>
+    <td>${r.hasFoh ? '홀 ✓' : '<span style="color:#bbb">홀 -</span>'} ${r.hasBoh ? '주방 ✓' : '<span style="color:#bbb">주방 -</span>'}</td>
+    <td>${r.salesWeek ? (r.salesWeek / 1e6).toFixed(1) + '백만' : '-'}${r.exp.some(e => e.src === 'edit') ? ' <span style="font-size:10px;color:#b35a10">수정됨</span>' : ''}</td>
+    <td>${r.t1 ? `<span style="color:#888;font-size:11px">2차 ${won(r.t2)}</span><br><b>1차 ${won(r.t1)}h</b>` : '-'}</td><td><b>${r.plan ? won(r.plan) + 'h' : '-'}</b></td>
+    <td>${gapCell(r.gAll)}${r.gap != null ? `<br><span style="font-size:11px;color:#888">${psPct(r.gap)}</span>` : ''}</td><td>${gapCell(r.gB)}</td><td>${gapCell(r.gF)}</td>
+    <td>${r.prev ? won(r.prev) + 'h' : '-'}</td><td class="l" style="font-size:12px;color:#555">${r.why}</td></tr>`).join('');
+  $('psBody').innerHTML = `<p class="view-sub" style="margin-top:0">${psFmtD(ws)} ~ ${psFmtD(lcAddDay(ws, 6))} 주차 스케줄의 진단 결과를 매장별로 모아 봅니다. 행을 누르면 그 매장의 업로드·진단 화면으로 이동합니다.</p>
+    <div class="ps-cards">${['bad', 'check', 'warn', 'good'].map(card).join('')}</div>
+    <div class="card" style="margin:0 0 14px"><div style="display:flex;flex-wrap:wrap;gap:18px;align-items:baseline"><b>브랜드 합계 (업로드 완료 ${done.length}개점)</b>
+      <span>계획 <b>${won(bPlan)}h</b> · 1차 목표 <b>${won(bT1)}h</b>${g != null ? ` · <b class="${g > 0 ? 'ps-pos' : 'ps-neg'}">${psPct(g)} (${psH(bPlan - bT1)})</b>` : ''}</span>
+      <span style="color:#888;font-size:12px">전체 예상 주 매출 ${(bSales / 1e8).toFixed(2)}억 · 미등록 ${cnt('none')}곳 · 대기 ${cnt('wait')}곳</span></div>${bar || '<p class="dnote">업로드된 스케줄이 없습니다.</p>'}</div>
+    <div class="plan-actions"><select id="psFSt" class="btn" style="height:30px"><option value="all">전체 상태</option>${Object.entries(PS_ST).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
+      <input id="psFQ" placeholder="매장 검색" style="height:30px;width:140px" value="${psFilter.q}"></div>
+    <div class="tblwrap"><table class="ps-t"><colgroup><col style="width:11%"><col style="width:8%"><col style="width:9%"><col style="width:9%"><col style="width:10%"><col style="width:8%"><col style="width:8%"><col style="width:7%"><col style="width:7%"><col style="width:8%"><col style="width:15%"></colgroup>
+    <thead><tr><th class="l">매장</th><th>상태</th><th>업로드</th><th>예상 매출</th><th>기준시간</th><th>계획시간</th><th title="계획 − 1차 목표">전체 Gap</th><th title="1차 목표의 45%를 주방 몫으로 본 Gap">주방 Gap</th><th title="1차 목표의 55%를 홀 몫으로 본 Gap">홀 Gap</th><th title="바로 앞 주의 실제 근무시간(정직원+메이트)">전주 사용</th><th class="l">원인 요약</th></tr></thead><tbody>${trs || '<tr><td class="l" colspan="11" style="color:#888">조건에 맞는 매장이 없습니다.</td></tr>'}</tbody></table></div>
+    <p class="dnote">기준시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준). 홀·주방 Gap은 현재 홀 55% : 주방 45%로 나눈 근사입니다. 예상 매출은 확정 예측(없으면 최근 4주 같은 요일 중앙값)을 쓰며, 매장이 고친 값은 "수정됨"으로 표시합니다.</p>`;
+  $('psFSt').value = psFilter.st;
+  $('psFSt').onchange = () => { psFilter.st = $('psFSt').value; psRenderSum(); };
+  $('psFQ').oninput = e => { psFilter.q = e.target.value.trim(); clearTimeout(psRenderSum._t); psRenderSum._t = setTimeout(() => { psRenderSum(); const q = $('psFQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); };
+  document.querySelectorAll('#psBody tr.rowlink').forEach(tr => tr.onclick = () => { PS_S.store = tr.dataset.code; $('psStore').value = tr.dataset.code; PS_S.tab = 'up'; psRender(); });
+}
+
+// ---------- ② 업로드·매장진단 ----------
+function psRenderUp() {
+  const code = PS_S.store, ws = PS_S.week; if (!code) { $('psBody').innerHTML = '<p class="dnote">매장이 없습니다.</p>'; return; }
+  const r = psDiag(code), D = PS_S.data, pd = D.days[code] || {};
+  const upBox = (p, label) => `<div class="card"><h3 style="margin:0 0 6px">${label} 스케줄 ${r[p === 'foh' ? 'hasFoh' : 'hasBoh'] ? '<span class="ps-badge" style="background:#e6f5d6;color:#2d7a0b">업로드됨</span>' : '<span class="ps-badge" style="background:#eee;color:#555">미업로드</span>'}</h3>
+    <p class="dnote" style="margin:0 0 8px">양식의 날짜·정직원 시간·메이트 시간을 읽습니다. 같은 주를 다시 올리면 덮어씁니다(메이트 OT는 유지).</p>
+    <input type="file" id="psFile_${p}" accept=".xlsx,.xls,.csv"><p class="plan-msg" id="psMsg_${p}" style="margin-top:8px"></p><div id="psPrev_${p}"></div></div>`;
+  const dayRow = (d, i) => {
+    const e = r.exp[i], a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {}, dayPlan = ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+a[k] || 0) + (+b[k] || 0), 0);
+    const tgt = r.salesWeek ? r.t1 * e.v / r.salesWeek : 0, gp = tgt && dayPlan ? dayPlan - tgt : null, srcL = { edit: '수정됨', forecast: '확정 예측', recent: '최근 평균', none: '-' }[e.src];
+    const ot = p => `<input type="number" class="ps-in" data-ot="${p}" data-d="${d}" min="0" step="0.5" value="${(({ foh: a, boh: b })[p].mate_ot_h) || ''}" ${(({ foh: a, boh: b })[p].work_date ? '' : 'disabled title="먼저 스케줄을 올려 주세요"')}>`;
+    return `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td><input type="number" class="ps-in" style="width:110px" data-sales="${d}" min="0" step="100000" value="${Math.round(e.v) || ''}"> <span style="font-size:10px;color:${e.src === 'edit' ? '#b35a10' : '#888'}">${srcL}</span></td>
+      <td>${tgt ? won(tgt) + 'h' : '-'}</td><td>${a.work_date ? won((+a.ft_h || 0) + (+a.mate_h || 0)) : '-'}</td><td>${ot('foh')}</td><td>${b.work_date ? won((+b.ft_h || 0) + (+b.mate_h || 0)) : '-'}</td><td>${ot('boh')}</td>
+      <td><b>${dayPlan ? won(dayPlan) + 'h' : '-'}</b></td><td>${gp == null ? '-' : `<span class="${gp > 0.5 ? 'ps-pos' : 'ps-neg'}">${psH(gp)}</span>`}</td></tr>`;
+  };
+  $('psBody').innerHTML = `<div class="ps-warn">임시 양식입니다. 로운 실제 스케줄 엑셀 양식을 받으면 읽는 부분만 바꿉니다. 사람 이름·사번은 읽지도 저장하지도 않습니다. 메이트 OT는 엑셀에 쓰지 말고 아래 표에 직접 입력하세요.</div>
+    <div class="plan-actions"><button id="psTpl" class="btn btn-sm" type="button">업로드 양식 받기 ⬇</button>
+      <span class="ps-badge" style="background:${PS_ST[r.st].bg};color:${PS_ST[r.st].c}">${PS_ST[r.st].label}</span><span style="font-size:12px;color:#555">${r.why}</span></div>
+    <div class="ref-grid">${upBox('foh', '홀')}${upBox('boh', '주방')}</div>
+    <h3 style="margin:18px 0 6px">${r.name} 일간 진단 <span style="font-size:12px;font-weight:400;color:#888">· 주 1차 목표 ${r.t1 ? won(r.t1) : '-'}h를 일 예상 매출 비율로 나눈 값</span></h3>
+    <div class="tblwrap"><table class="ps-t"><colgroup><col style="width:10%"><col style="width:20%"><col style="width:10%"><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:11%"><col style="width:9%"><col style="width:9%"></colgroup>
+    <thead><tr><th class="l">날짜</th><th>예상 매출(원)</th><th>1차 허용</th><th>홀 계획</th><th>홀 메이트 OT</th><th>주방 계획</th><th>주방 메이트 OT</th><th>계획 합계</th><th>Gap</th></tr></thead><tbody>${D.dates.map(dayRow).join('')}</tbody></table></div>
+    <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트이며, 메이트 OT 칸은 계획 합계에 더해집니다.</p>`;
+  $('psTpl').onclick = psTemplate;
+  ['foh', 'boh'].forEach(p => { $('psFile_' + p).onchange = e => psPick(p, e.target.files[0]); });
+  document.querySelectorAll('#psBody input[data-sales]').forEach(i => i.onchange = () => psSaveSales(i.dataset.sales, i.value));
+  document.querySelectorAll('#psBody input[data-ot]').forEach(i => i.onchange = () => psSaveOt(i.dataset.ot, i.dataset.d, i.value));
+}
+function psTemplate() {
+  const ws = PS_S.week, rows = [['날짜', '파트(홀/주방)', '정직원 시간(OT 포함)', '메이트 시간']];
+  for (const d of psWeekDates(ws)) { rows.push([d, '홀', '', '']); rows.push([d, '주방', '', '']); }
+  const wb = XLSX.utils.book_new(), sh = XLSX.utils.aoa_to_sheet(rows); sh['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 22 }, { wch: 14 }];
+  XLSX.utils.book_append_sheet(wb, sh, '사전스케줄'); XLSX.writeFile(wb, `사전스케줄_양식_${ws}.xlsx`);
+}
+function psParseDate(v, ws) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number' && v > 30000) { const d = new Date(Math.round((v - 25569) * 86400000)); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`; }
+  const s = String(v).trim(); let m;
+  if ((m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/))) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  if ((m = s.match(/^(\d{1,2})[/.-](\d{1,2})(?:\D|$)/))) return `${ws.slice(0, 4)}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+  return null;
+}
+const psNum = v => { const n = parseFloat(String(v == null ? '' : v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : 0; };
+function psPick(part, file) {
+  const msg = $('psMsg_' + part), prev = $('psPrev_' + part); if (!file) return;
+  msg.className = 'plan-msg'; msg.textContent = '읽는 중…'; prev.innerHTML = '';
+  const rd = new FileReader();
+  rd.onload = e => {
+    try {
+      const wb = XLSX.read(e.target.result, { type: 'array' }), rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+      const hi = rows.findIndex(r => r.some(c => /날짜|일자/.test(String(c)))); if (hi < 0) throw new Error('"날짜" 열이 있는 머리글 행을 찾지 못했습니다');
+      const h = rows[hi].map(c => String(c)), ix = re => h.findIndex(c => re.test(c));
+      const iD = ix(/날짜|일자/), iP = ix(/파트/), iF = ix(/정직원/), iM = ix(/^메이트(?!.*OT)/i);
+      if (iF < 0 && iM < 0) throw new Error('"정직원 시간" 또는 "메이트 시간" 열을 찾지 못했습니다');
+      const ws = PS_S.week, set = new Set(psWeekDates(ws)), want = part === 'foh' ? '홀' : '주방', out = {}; let skipped = 0, otherPart = 0;
+      for (const r of rows.slice(hi + 1)) {
+        const d = psParseDate(r[iD], ws); if (!d) continue;
+        if (!set.has(d)) { skipped++; continue; }
+        const pv = iP >= 0 ? String(r[iP]).trim() : ''; if (pv && !pv.startsWith(want)) { otherPart++; continue; }
+        const o = out[d] = out[d] || { ft: 0, mate: 0 }; o.ft += iF >= 0 ? psNum(r[iF]) : 0; o.mate += iM >= 0 ? psNum(r[iM]) : 0;
+      }
+      const ds = Object.keys(out).sort(); if (!ds.length) throw new Error(`이 주차(${psFmtD(ws)}~${psFmtD(lcAddDay(ws, 6))}) 날짜의 ${want} 행이 없습니다`);
+      PS_S.parsed[part] = out;
+      const tot = ds.reduce((t, d) => t + out[d].ft + out[d].mate, 0);
+      msg.className = 'plan-msg ok'; msg.textContent = `${ds.length}일 · 합계 ${won(tot)}h를 읽었습니다${skipped ? ` · 다른 주차 ${skipped}행 제외` : ''}${otherPart ? ` · 다른 파트 ${otherPart}행 제외` : ''}`;
+      prev.innerHTML = `<table class="ps-t" style="margin-top:8px"><thead><tr><th class="l">날짜</th><th>정직원</th><th>메이트</th></tr></thead><tbody>${ds.map(d => `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td>${won(out[d].ft)}h</td><td>${won(out[d].mate)}h</td></tr>`).join('')}</tbody></table>
+        <div class="plan-actions" style="margin:10px 0 0"><button class="btn btn-sm" type="button" id="psSave_${part}">${want} 스케줄 저장</button></div>`;
+      $('psSave_' + part).onclick = () => psSaveParsed(part);
+    } catch (err) { PS_S.parsed[part] = null; msg.className = 'plan-msg err'; msg.textContent = err.message; }
+  };
+  rd.readAsArrayBuffer(file);
+}
+async function psSaveParsed(part) {
+  const code = PS_S.store, ws = PS_S.week, out = PS_S.parsed[part], msg = $('psMsg_' + part); if (!out) return;
+  msg.className = 'plan-msg'; msg.textContent = '저장 중…';
+  try {
+    const old = (PS_S.data.days[code] || {})[part] || {}, now = new Date().toISOString();
+    const rows = Object.keys(out).map(d => ({ store_code: code, work_date: d, part, ft_h: out[d].ft, mate_h: out[d].mate, mate_ot_h: old[d] ? +old[d].mate_ot_h || 0 : 0, updated_at: now }));
+    const dates = psWeekDates(ws);
+    const del = await sb.from('ot_sched_days').delete().eq('store_code', code).eq('part', part).gte('work_date', dates[0]).lte('work_date', dates[6]); if (del.error) throw del.error;
+    const ins = await sb.from('ot_sched_days').insert(rows); if (ins.error) throw ins.error;
+    const wk = PS_S.data.weeks[code] || { store_code: code, week_start: ws, exp_sales: {} };
+    const up = await sb.from('ot_sched_weeks').upsert({ store_code: code, week_start: ws, exp_sales: wk.exp_sales || {}, foh_at: part === 'foh' ? now : wk.foh_at || null, boh_at: part === 'boh' ? now : wk.boh_at || null, updated_at: now, updated_by: (typeof currentUser !== 'undefined' && currentUser && currentUser.email) || null }, { onConflict: 'store_code,week_start' }); if (up.error) throw up.error;
+    PS_S.parsed[part] = null; await psLoad(ws); psRender();
+  } catch (e) { msg.className = 'plan-msg err'; msg.textContent = '저장 실패: ' + (e.message || e); }
+}
+async function psSaveSales(date, val) {
+  const code = PS_S.store, ws = PS_S.week, wk = PS_S.data.weeks[code] || { exp_sales: {} }, es = { ...(wk.exp_sales || {}) };
+  if (val === '' || val == null) delete es[date]; else es[date] = +val;
+  const msg = $('psDayMsg');
+  const up = await sb.from('ot_sched_weeks').upsert({ store_code: code, week_start: ws, exp_sales: es, foh_at: wk.foh_at || null, boh_at: wk.boh_at || null, updated_at: new Date().toISOString() }, { onConflict: 'store_code,week_start' });
+  if (up.error) { msg.className = 'plan-msg err'; msg.textContent = '저장 실패: ' + up.error.message; return; }
+  await psLoad(ws); psRender();
+}
+async function psSaveOt(part, date, val) {
+  const code = PS_S.store, msg = $('psDayMsg'), row = ((PS_S.data.days[code] || {})[part] || {})[date]; if (!row) return;
+  const up = await sb.from('ot_sched_days').update({ mate_ot_h: val === '' ? 0 : +val, updated_at: new Date().toISOString() }).eq('store_code', code).eq('work_date', date).eq('part', part);
+  if (up.error) { msg.className = 'plan-msg err'; msg.textContent = '저장 실패: ' + up.error.message; return; }
+  await psLoad(PS_S.week); psRender();
+}
+
+// ---------- ③ 기준 안내 ----------
+function psRenderGuide() {
+  const eg = x => `${x}백만 → 1차 ${won(prodTargetAt(x))}원/h · 2차 ${won(prodMgmtAt(x))}원/h`;
+  $('psBody').innerHTML = `<div class="card" style="max-width:860px"><h3 style="margin:0 0 8px">스케줄 진단이란</h3>
+    <p class="ps-note">매장이 올린 주간 스케줄의 <b>총 사용 시간</b>이 그 주 예상 매출에 비해 적정한지 진단합니다. 직급·시급·가산수당이 반영된 실제 인건비율은 별도로 관리합니다.</p>
+    <h3 style="margin:16px 0 8px">기준선</h3>
+    <table class="ps-t"><colgroup><col style="width:22%"><col style="width:78%"></colgroup><thead><tr><th class="l">기준</th><th class="l">의미</th></tr></thead><tbody>
+      <tr><td class="l"><b>2차 목표</b></td><td class="l">브랜드 최종 경영목표 곡선으로 계산한 시간(도전 목표). 화면에는 참고로 표시합니다.</td></tr>
+      <tr><td class="l"><b>1차 목표</b></td><td class="l">지금 목표 생산성 곡선(잘 관리하는 매장이 해낸 수준)으로 계산한 시간. 판정의 기준입니다. 허용 시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준).</td></tr>
+      <tr><td class="l"><b>+10% 선</b></td><td class="l">1차 목표의 110%. 이 선을 넘으면 즉시개선입니다(애슐리의 최소허들에 해당).</td></tr>
+      <tr><td class="l"><b>확인필요 선</b></td><td class="l">1차 목표 대비 ±15% 이상, 또는 전주 사용시간 대비 ±15% 이상. 실제 운영이 어려운 과소·과대 스케줄로 보고 수정 후 다시 올려야 합니다(승인 불가).</td></tr></tbody></table>
+    <h3 style="margin:16px 0 8px">상태</h3>
+    <p class="ps-note">${['good', 'warn', 'bad', 'check', 'wait', 'none'].map(k => `<span class="ps-badge" style="background:${PS_ST[k].bg};color:${PS_ST[k].c}">${PS_ST[k].label}</span>`).join(' ')}<br>
+      양호 = 1차 목표 이하 · 개선필요 = 0~+10% · 즉시개선 = +10~15% · 확인필요 = ±15% 이상 · 업로드 대기 = 홀·주방 중 한쪽만 업로드 · 미등록 = 스케줄 없음</p>
+    <h3 style="margin:16px 0 8px">목표 생산성 예시 (일평균 매출 기준)</h3><p class="ps-note">${[3, 5, 7, 10].map(eg).join('<br>')}</p>
+    <h3 style="margin:16px 0 8px">입력 규칙</h3><p class="ps-note">· 홀·주방 스케줄을 각각 올립니다(둘 다 올라야 승인 대상이 됩니다 — 승인은 다음 단계).<br>· 메이트 OT는 엑셀에 쓰지 않고 업로드 후 일간 표에서 직접 입력합니다.<br>· 사람 이름·사번은 저장하지 않고 일·파트별 시간 합계만 저장합니다.<br>· 예상 매출은 확정 예측이 기본이며 매장이 고칠 수 있습니다.</p></div>`;
+}

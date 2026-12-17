@@ -84,8 +84,8 @@
     <!-- 사전 스케줄 (2026-12-17 신설 — 애슐리 사전 스케줄 양식 수령 후 구현) -->
     <section id="view-presched" class="view" hidden>
       <h2>사전 스케줄</h2>
-      <p class="view-sub">매장이 매주 스케줄을 실제로 등록하기 전에 여기에 올리고, 선임점장이 승인해야 확정되는 화면입니다.</p>
-      <div class="placeholder-box"><b>준비 중</b><br>제출 → 자동 적정성 판정(어디가 부적정인지 표시) → 선임점장 승인 → 실제 근무 이행 피드백 순서로 만들 예정입니다.<br>애슐리 사전 스케줄 양식과 정보를 받은 뒤 그대로 구현합니다.</div>
+      <p class="view-sub">매장이 다음 주 스케줄을 실제로 등록하기 전에 여기에 올려 목표 시간과 비교합니다. (1단계: 진단 — 사유 작성·선임점장 승인·이행 비교는 다음 단계)</p>
+      <div id="psRoot"></div>
     </section>
 
     <!-- S2 계획 시뮬레이션 (프로토타입 v8 이관) -->
@@ -306,8 +306,9 @@
 <script src="../ot-roster.js?v=202611051000"></script>
 <script src="../labor-calc.js?v=202612171000"></script>
 <script src="../vendor/chart.umd.min.js"></script>
-<script src="../ot.js?v=202612171700"></script>
+<script src="../ot.js?v=202612171800"></script>
 <script src="../ot-actuals.js?v=202612171500"></script>
 <script src="../ot-charts.js?v=202612171400"></script>
+<script src="../presched.js?v=202612171800"></script>
 </body>
 </html>
