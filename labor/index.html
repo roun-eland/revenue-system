@@ -44,10 +44,9 @@
 
   <nav class="ot-nav" id="otNav">
     <button data-view="dash" class="on">전사 대시보드</button>
+    <button data-view="presched">사전 스케줄</button>
     <button data-view="feedback">매장 피드백</button>
-    <button data-view="plan">계획 시뮬레이션</button>
     <button data-view="actual">실적 입력</button>
-    <button data-view="ref">기준정보</button>
   </nav>
 
   <main class="ot-main">
@@ -55,7 +54,7 @@
     <!-- S1 전사 대시보드 -->
     <section id="view-dash" class="view">
       <h2>전사 대시보드</h2>
-      <p class="view-sub" id="dashSub">행을 누르면 그 매장의 계획 시뮬레이션으로 이동합니다.</p>
+      <p class="view-sub" id="dashSub">행을 누르면 그 매장의 매장 피드백으로 이동합니다.</p>
       <div class="plan-actions" style="margin:0 0 14px">
         <label class="fld" style="min-width:180px">조회 월<select id="dashMonth"></select></label>
         <label class="fld" style="min-width:140px">정렬<select id="dashSort">
@@ -80,6 +79,13 @@
         <p class="dnote"><b>목표 인건비율</b> = 그 매장이 목표 생산성(곡선)을 100% 달성했을 때의 인건비율 · <b>생산성 점수 옆 점(신호등)</b> = 85% 이하 빨강, 95% 이상 초록, 그 사이 주황 · <b>조치할 것</b> = 같은 매출대 매장(피어)보다 시간을 가장 많이 쓰는 요일·시간대 구간(월 기준 시간, 피어 비교가 없으면 목표 곡선 대비)</p>
         <p class="dnote">생산성 = 외형매출 ÷ 총투입 MH (정직원 포함) · 목표 72,000원/MH · <b>생산성 점수 = 생산성 ÷ 목표(100% = 달성)</b> · 필요 MH = 실측 매출을 목표 생산성으로 환산하되 운영 제약(시간대 최소 2명·09시 준비 2명) 포함 — 피드백 화면과 동일 산식 · 과잉 MH = 실투입 − 필요. 밴드: <span class="band g">목표권 ≥72,000</span> <span class="band w">관리 60,000~72,000</span> <span class="band c">미달 &lt;60,000</span></p>
       </div>
+    </section>
+
+    <!-- 사전 스케줄 (2026-12-17 신설 — 애슐리 사전 스케줄 양식 수령 후 구현) -->
+    <section id="view-presched" class="view" hidden>
+      <h2>사전 스케줄</h2>
+      <p class="view-sub">매장이 매주 스케줄을 실제로 등록하기 전에 여기에 올리고, 선임점장이 승인해야 확정되는 화면입니다.</p>
+      <div class="placeholder-box"><b>준비 중</b><br>제출 → 자동 적정성 판정(어디가 부적정인지 표시) → 선임점장 승인 → 실제 근무 이행 피드백 순서로 만들 예정입니다.<br>애슐리 사전 스케줄 양식과 정보를 받은 뒤 그대로 구현합니다.</div>
     </section>
 
     <!-- S2 계획 시뮬레이션 (프로토타입 v8 이관) -->
@@ -237,7 +243,7 @@
 
     <!-- S5 기준정보 -->
     <section id="view-ref" class="view" hidden>
-      <h2>기준정보</h2>
+      <h2 style="margin-top:34px;padding-top:18px;border-top:1px solid var(--line,#e5e5e5)">기준정보 <span style="font-size:13px;font-weight:400;color:var(--muted)">· 실적 입력의 하위 항목</span></h2>
       <p class="view-sub">엔진이 사용하는 기준값. 직급 단가는 여기서 수정하면 계획 시뮬레이션에 바로 반영됩니다.</p>
       <div class="plan-actions" style="margin:0 0 14px">
         <button id="refExportBtn" class="btn btn-sm" type="button">엑셀 다운로드 ⬇</button>
@@ -292,7 +298,7 @@
 </div>
 
 <script src="../vendor/supabase.min.js"></script>
-<script src="../nav.js?v=202611091200"></script>
+<script src="../nav.js?v=202612171700"></script>
 <script src="../vendor/xlsx.full.min.js"></script>
 <script src="../export-tables.js?v=202610021415"></script>
 <script src="../ot-seed.js?v=202612171500"></script>
@@ -300,7 +306,7 @@
 <script src="../ot-roster.js?v=202611051000"></script>
 <script src="../labor-calc.js?v=202612171000"></script>
 <script src="../vendor/chart.umd.min.js"></script>
-<script src="../ot.js?v=202612171000"></script>
+<script src="../ot.js?v=202612171700"></script>
 <script src="../ot-actuals.js?v=202612171500"></script>
 <script src="../ot-charts.js?v=202612171400"></script>
 </body>

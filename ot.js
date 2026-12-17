@@ -185,8 +185,7 @@ async function enterApp(user) {
   await loadActualCoverage();
   await loadSfRuns();
   // 기준정보·실적 입력은 planner 전용 (manager = 대시보드·계획·피드백만), 전사 대시보드는 모두 공개
-  document.querySelector('#otNav button[data-view="ref"]').hidden = !isPlanner;
-  document.querySelector('#otNav button[data-view="actual"]').hidden = !isPlanner;
+  document.querySelector('#otNav button[data-view="actual"]').hidden = !isPlanner; // 기준정보는 실적 입력 화면 아래에 함께 보인다 (2026-12-17)
   renderDash();
   if (isPlanner) renderRef();
   await buildPlanInputs(); render();
@@ -380,7 +379,7 @@ $('logoutBtn').onclick = async () => { await sb.auth.signOut(); location.reload(
 // ---------- 내비게이션 (PRD §7 순서) ----------
 function showView(v) {
   document.querySelectorAll('#otNav button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  for (const k of ['dash','plan','feedback','actual','ref']) $('view-' + k).hidden = (k !== v);
+  for (const k of ['dash','presched','plan','feedback','actual','ref']) $('view-' + k).hidden = (k !== v && !(k === 'ref' && v === 'actual')); // 기준정보는 실적 입력 아래에 함께 표시 (2026-12-17)
   // M2 화면은 진입 시 로드 (ot-actuals.js)
   if (v === 'feedback' && typeof loadFeedback === 'function') loadFeedback();
   if (v === 'actual' && typeof initActualViews === 'function') initActualViews();
@@ -583,7 +582,7 @@ async function renderDashMTD(ym, myReq) {
   const rows = sortDashRows(otMtdRows(ym, sr.data || [], lr.data || [], pr.data || []));
   if (!rows.length) { $('dashTable').innerHTML = '<p class="dnote" style="padding:8px 0">이 달에 적재된 실적이 없습니다.</p>'; $('dashKpis').innerHTML = ''; return; }
   const last = rows.reduce((a, r) => r.last > a ? r.last : a, ''), first = rows.reduce((a, r) => !a || r.first < a ? r.first : a, '');
-  $('dashSub').textContent = `${ym} 누적 실적 (${first.slice(5)}~${last.slice(5)}) — 입력된 매출·근태 실적 기준이며, 인건비율은 급여대장이 등록된 날짜까지 누적합니다. 행을 누르면 그 매장의 계획 시뮬레이션으로 이동합니다.`;
+  $('dashSub').textContent = `${ym} 누적 실적 (${first.slice(5)}~${last.slice(5)}) — 입력된 매출·근태 실적 기준이며, 인건비율은 급여대장이 등록된 날짜까지 누적합니다. 행을 누르면 그 매장의 매장 피드백으로 이동합니다.`;
   dashChartData = { rows, label: `${+ym.slice(5)}월 누적 (~${last.slice(5).replace('-', '/')})` };
   const tSales = rows.reduce((t, r) => t + r.sales, 0), tMH = rows.reduce((t, r) => t + r.mh, 0);
   const tNeed = rows.reduce((t, r) => t + r.sales / r.targetProd, 0); // 목표(곡선) 생산성을 달성했다면 쓰는 총 MH
@@ -652,7 +651,7 @@ async function renderDash() {
   const ym = $('dashMonth') ? $('dashMonth').value : '2026-08';
 
   if (ym === '2026-08') { // ---- 실측 모드 ----
-    $('dashSub').textContent = '2026-08 실측(근태·매출) 기준 — 행을 누르면 그 매장의 계획 시뮬레이션으로 이동합니다.';
+    $('dashSub').textContent = '2026-08 실측(근태·매출) 기준 — 행을 누르면 그 매장의 매장 피드백으로 이동합니다.';
     const rows = sortDashRows(Object.entries(OT_DATA).filter(([, s]) => s.aug) // 실측 없는 신규점(동부산)은 실측 모드에서 제외
       .map(([code, s]) => {
       const need = monthNeedMH(code, '2026-08', s.augM); // 운영 제약 포함 필요 (피드백과 동일 산식)
@@ -774,10 +773,12 @@ async function renderDash() {
   if (window.ocRenderScatter && myReq === dashReqId) ocRenderScatter(dashChartData); // 매출 대비 근무시간·인건비율 산점도 (ot-charts.js) — 위 표와 같은 행
   $('dashTable').querySelectorAll('tr.rowlink').forEach(tr => {
     tr.onclick = async () => {
-      sel.value = tr.dataset.code; await onStoreChange();
-      const mv = $('dashMonth') ? $('dashMonth').value : null;
-      if (mv && [...msel.options].some(o => o.value === mv)) { msel.value = mv; await syncMsalesFromForecast(); render(); }
-      showView('plan');
+      // 행 클릭 → 그 매장·그 달의 매장 피드백 (계획 시뮬레이션은 메뉴에서 뺐다, 2026-12-17)
+      if (typeof buildFbControls === 'function') buildFbControls();
+      const fsel = $('fbStore'), fmon = $('fbMonth'), mv = $('dashMonth') ? $('dashMonth').value : null;
+      if (fsel && [...fsel.options].some(o => o.value === tr.dataset.code)) fsel.value = tr.dataset.code;
+      if (fmon && mv && [...fmon.options].some(o => o.value === mv)) fmon.value = mv;
+      showView('feedback');
     };
   });
 }
