@@ -181,7 +181,7 @@ function ocRenderScatter(data) {
   const met = ocMetric();
   [['ocMetHrs', 'hours'], ['ocMetRatio', 'ratio'], ['ocMetProd', 'prod']].forEach(([id, m]) => { const b = $(id); if (!b) return; b.style.background = m === met ? '#2f3030' : ''; b.style.color = m === met ? '#fff' : ''; });
   if ($('ocScatterSub')) $('ocScatterSub').textContent = `${data.label} · 매장별`;
-  if ($('ocScatterTitle')) $('ocScatterTitle').textContent = met === 'hours' ? '매출 대비 근무시간' : met === 'prod' ? '매출 대비 생산성 (목표 곡선)' : '매출 대비 인건비율';
+  if ($('ocScatterTitle')) $('ocScatterTitle').textContent = met === 'hours' ? '매출 대비 근무시간' : met === 'prod' ? '매출 대비 생산성 (달성 가능 목표 곡선)' : '매출 대비 인건비율';
   const note = $('ocScatterNote'), shortOf = s => s;
   let pts, colorOf, datasets, yTitle, tip, noteHtml, xTitleText;
   const xs = rows.map(r => r.sales / 1e8); let px0 = Math.min(...xs), px1 = Math.max(...xs);
@@ -203,12 +203,13 @@ function ocRenderScatter(data) {
     pts = prow.map(r => { const t = prodTargetAt(r.dailyX), sc = prodScore(r.prod, t); return { x: r.dailyX, y: r.prod, code: r.code, name: shortOf(r.name), target: t, sc }; });
     colorOf = p => p.sc ? (p.sc.level === 'g' ? OC_COL.green : p.sc.level === 'w' ? OC_COL.orange : OC_COL.red) : OC_COL.gray;
     const pxs = pts.map(p => p.x), pmin = Math.min(...pxs), pmax = Math.max(...pxs), ppad = (pmax - pmin) * 0.06 + 0.1; px0 = Math.max(0.5, pmin - ppad); px1 = pmax + ppad;
-    const curve = []; for (let i = 0; i <= 48; i++) { const x = px0 + (px1 - px0) * i / 48; curve.push({ x, y: prodTargetAt(x) }); }
+    const curve = [], mgmt = []; for (let i = 0; i <= 48; i++) { const x = px0 + (px1 - px0) * i / 48; curve.push({ x, y: prodTargetAt(x) }); mgmt.push({ x, y: prodMgmtAt(x) }); }
     datasets = [{ label: '매장', data: pts, pointRadius: 6, pointHoverRadius: 8, pointBackgroundColor: pts.map(colorOf), pointBorderColor: '#fff' },
-      { type: 'line', label: '목표 생산성 곡선 (2차 곡선 + 저매출 하한선)', data: curve, borderColor: OC_COL.blue, borderWidth: 2.4, pointRadius: 0, tension: 0.15 }];
+      { type: 'line', label: '매장 달성 가능 목표 (잘 관리하는 매장이 해낸 수준)', data: curve, borderColor: OC_COL.blue, borderWidth: 2.4, pointRadius: 0, tension: 0.15 },
+      { type: 'line', label: '브랜드 최종 경영목표 (참고)', data: mgmt, borderColor: OC_COL.gray, borderDash: [6, 4], borderWidth: 1.6, pointRadius: 0, tension: 0.15 }];
     yTitle = '생산성 (원/MH, 총매출÷총 근무시간)'; xTitleText = `${data.label} 일평균 매출 (백만원)`;
-    tip = c => { const p = pts[c.dataIndex]; return `${p.name}: 생산성 ${won(p.y)}원/MH · 목표 ${won(p.target)} · 점수 ${p.sc ? p.sc.shown.toFixed(0) + '%' + (p.sc.surplus > 0.5 ? ` (+${p.sc.surplus.toFixed(0)}% 여유)` : '') : '-'} (클릭 → 매장 피드백)`; };
-    noteHtml = '<b>파란 곡선 = 그 매출대에서 달성해야 할 목표 생산성</b>(브랜드 목표 인건비 기준). 점수(= 생산성 ÷ 목표)가 95% 이상이면 초록, 85% 이하면 빨강, 그 사이는 주황입니다. 곡선 아래로 멀수록 점수가 낮습니다. 곡선은 매출이 클수록 완만하게 오르고, 저매출 구간은 인건비율 34%를 넘지 않도록 하한선이 적용됩니다.';
+    tip = c => { const p = pts[c.dataIndex]; return `${p.name}: 생산성 ${won(p.y)}원/MH · 달성목표 ${won(p.target)} · 점수 ${p.sc ? p.sc.shown.toFixed(0) + '%' + (p.sc.surplus > 0.5 ? ` (+${p.sc.surplus.toFixed(0)}% 여유)` : '') : '-'} · 경영목표 ${won(prodMgmtAt(p.x))} (클릭 → 매장 피드백)`; };
+    noteHtml = '<b>파란 곡선 = 그 매출대에서 잘 관리하는 매장이 실제로 해낸 수준(매장 달성 가능 목표)</b>. 점수(= 생산성 ÷ 달성목표)가 95% 이상이면 초록, 85% 이하면 빨강, 그 사이는 주황입니다. <b>회색 점선 = 브랜드 최종 경영목표</b>로, 본부가 최종적으로 도달하려는 선이라 지금 매장 점수에는 쓰지 않고 참고로만 보여 줍니다. 달성 목표는 9~11월 매장 실적의 상위 20% 수준으로 맞췄고 분기마다 다시 계산합니다.';
   } else {
     pts = rows.map(r => ({ x: r.sales / 1e8, y: r.ratio, code: r.code, name: shortOf(r.name) }));
     colorOf = p => p.y > LABOR_CAP * 100 ? '#8b1a1a' : p.y > 28 ? OC_COL.red : p.y > 24 ? OC_COL.orange : OC_COL.green;
@@ -394,7 +395,7 @@ function ocSentences(dg, ym, extra) {
   if (extra && extra.outside != null && extra.outside >= 0.5) out.push(`<b>9시 이전·21시 이후 근무</b>: ${ym.slice(5)}월 하루 평균 ${extra.outside.toFixed(1)}h (${extra.nLegacy}일 기록) — 시간대 그래프 범위 밖이라 그래프에는 빠져 있습니다. 출퇴근 기록부를 다시 업로드하면 8시부터 시간대별로 보이고, 8시 출근 매장은 9시 이후 출근으로 조정 피드백 대상입니다.`);
   if (extra && extra.score) {
     const sc = extra.score, col = sc.level === 'g' ? '#2d7a0b' : sc.level === 'w' ? '#b35a10' : '#b32d2d';
-    out.unshift(`<b>생산성 점수</b>: ${ym.slice(5)}월 ${won(extra.me.prod)}원/MH ÷ 곡선 목표 ${won(extra.target)}원/MH(일평균 매출 ${extra.me.x.toFixed(1)}백만) = <b style="color:${col}">${sc.shown.toFixed(0)}%</b>${sc.surplus > 0.5 ? ` (+${sc.surplus.toFixed(0)}% 여유)` : ''}`);
+    out.unshift(`<b>생산성 점수</b>: ${ym.slice(5)}월 ${won(extra.me.prod)}원/MH ÷ 달성 목표 ${won(extra.target)}원/MH(일평균 매출 ${extra.me.x.toFixed(1)}백만) = <b style="color:${col}">${sc.shown.toFixed(0)}%</b>${sc.surplus > 0.5 ? ` (+${sc.surplus.toFixed(0)}% 여유)` : ''} <span style="color:#888">· 브랜드 최종 경영목표 ${won(prodMgmtAt(extra.me.x))}원/MH 대비 ${(extra.me.prod / prodMgmtAt(extra.me.x) * 100).toFixed(0)}%</span>`);
   }
   return out;
 }

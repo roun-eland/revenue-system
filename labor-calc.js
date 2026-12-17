@@ -78,10 +78,22 @@ const lcHqCost = (dim, cutIso) => LC.HQ_MONTHLY * (+cutIso.slice(8) / dim);
 //   · xMax: 2차식 꼭짓점(13.6) — 이보다 큰 매출은 xMax로 간주(그 위는 곡선 재산출 필요).
 //   점수 = 실제 생산성 ÷ 목표 생산성 × 100. 100%를 넘어도 그대로 표시(2026-10-28 사용자: 수원 102%). 표시 상한이 필요하면 scoreCap을 숫자로(초과분은 surplus). 신호등(2026-10-29 사용자 기준): 점수 ≤lampRed 빨강 / ≥lampGreen 초록 / 그 사이 주황.
 //   곡선은 분기 1회 재산출하고 기간 중에는 고정한다.
-const PROD_CURVE = { a: 11989, b: 14654, c: -538, floorA: 52200, floorB: 1720, xMax: 13.6, scoreCap: Infinity, lampRed: 85, lampGreen: 95 };
+// ★ 2026-12-17 곡선 2종으로 분리 (사용자 지시):
+//   ① 브랜드 최종 경영목표(PROD_MGMT, 위 설명의 기존 곡선) — 본부가 최종적으로 도달하려는 선. 화면에는 점선·툴팁의 '참고'로만 표시.
+//   ② 매장 달성 가능 목표(PROD_CURVE) — 점수·신호등·초과시간의 기준. "잘 관리하는 매장이 그 매출에서 실제로 해낸 수준".
+//      산출: 2026-09~11월 매장×월 49개 점(일평균 매출 x, 생산성)에 상위 80% 분위(핀볼 손실) 로그 곡선을 맞춤 — 점의 약 16%가 곡선 위.
+//      목표(원/MH) = a + b·ln(x),  x = 일평균 총매출(VAT 포함, 백만원).  a=23,000, b=27,000.
+//      로그형이라 매출이 클수록 완만히 오르고(2차식처럼 고매출에서 가파르게 요구하지 않음) 저매출은 자연히 낮은 목표가 나온다.
+//      고매출(일 8백만 이상)은 청량리 1개점의 최고 실적(10월 84.7천원)이 상한 근거 — 표본이 적어 분기마다 재산출·점검할 것.
+const PROD_MGMT = { a: 11989, b: 14654, c: -538, floorA: 52200, floorB: 1720, xMax: 13.6 };
+function prodMgmtAt(xMillion) {
+  const x = Math.min(Math.max(xMillion, 0), PROD_MGMT.xMax);
+  return Math.max(PROD_MGMT.a + PROD_MGMT.b * x + PROD_MGMT.c * x * x, PROD_MGMT.floorA + PROD_MGMT.floorB * x);
+}
+const PROD_CURVE = { a: 23000, b: 27000, xMin: 1.5, xMax: 14, scoreCap: Infinity, lampRed: 85, lampGreen: 95 };
 function prodTargetAt(xMillion) {
-  const x = Math.min(Math.max(xMillion, 0), PROD_CURVE.xMax);
-  return Math.max(PROD_CURVE.a + PROD_CURVE.b * x + PROD_CURVE.c * x * x, PROD_CURVE.floorA + PROD_CURVE.floorB * x);
+  const x = Math.min(Math.max(xMillion, PROD_CURVE.xMin), PROD_CURVE.xMax);
+  return PROD_CURVE.a + PROD_CURVE.b * Math.log(x);
 }
 // 점수·신호등·여유
 function prodScore(prod, target) {
