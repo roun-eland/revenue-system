@@ -205,11 +205,11 @@ function ocRenderScatter(data) {
     const pxs = pts.map(p => p.x), pmin = Math.min(...pxs), pmax = Math.max(...pxs), ppad = (pmax - pmin) * 0.06 + 0.1; px0 = Math.max(0.5, pmin - ppad); px1 = pmax + ppad;
     const curve = [], mgmt = []; for (let i = 0; i <= 48; i++) { const x = px0 + (px1 - px0) * i / 48; curve.push({ x, y: prodTargetAt(x) }); mgmt.push({ x, y: prodMgmtAt(x) }); }
     datasets = [{ label: '매장', data: pts, pointRadius: 6, pointHoverRadius: 8, pointBackgroundColor: pts.map(colorOf), pointBorderColor: '#fff' },
-      { type: 'line', label: '매장 달성 가능 목표 (잘 관리하는 매장이 해낸 수준)', data: curve, borderColor: OC_COL.blue, borderWidth: 2.4, pointRadius: 0, tension: 0.15 },
+      { type: 'line', label: '목표 생산성', data: curve, borderColor: OC_COL.blue, borderWidth: 2.4, pointRadius: 0, tension: 0.15 },
       { type: 'line', label: '브랜드 최종 경영목표 (참고)', data: mgmt, borderColor: OC_COL.gray, borderDash: [6, 4], borderWidth: 1.6, pointRadius: 0, tension: 0.15 }];
     yTitle = '생산성 (원/MH, 총매출÷총 근무시간)'; xTitleText = `${data.label} 일평균 매출 (백만원)`;
     tip = c => { const p = pts[c.dataIndex]; return `${p.name}: 생산성 ${won(p.y)}원/MH · 달성목표 ${won(p.target)} · 점수 ${p.sc ? p.sc.shown.toFixed(0) + '%' + (p.sc.surplus > 0.5 ? ` (+${p.sc.surplus.toFixed(0)}% 여유)` : '') : '-'} · 경영목표 ${won(prodMgmtAt(p.x))} (클릭 → 매장 피드백)`; };
-    noteHtml = '<b>파란 곡선 = 그 매출대에서 잘 관리하는 매장이 실제로 해낸 수준(매장 달성 가능 목표)</b>. 점수(= 생산성 ÷ 달성목표)가 95% 이상이면 초록, 85% 이하면 빨강, 그 사이는 주황입니다. <b>회색 점선 = 브랜드 최종 경영목표</b>로, 본부가 최종적으로 도달하려는 선이라 지금 매장 점수에는 쓰지 않고 참고로만 보여 줍니다. 달성 목표는 9~11월 매장 실적의 상위 20% 수준으로 맞췄고 분기마다 다시 계산합니다.';
+    noteHtml = '';
   } else {
     pts = rows.map(r => ({ x: r.sales / 1e8, y: r.ratio, code: r.code, name: shortOf(r.name) }));
     colorOf = p => p.y > LABOR_CAP * 100 ? '#8b1a1a' : p.y > 28 ? OC_COL.red : p.y > 24 ? OC_COL.orange : OC_COL.green;
@@ -231,7 +231,7 @@ function ocRenderScatter(data) {
         tooltip: { filter: c => c.datasetIndex === 0, callbacks: { label: tip } } },
       scales: { x: { title: { display: true, text: xTitleText || `${data.label} 외형매출 (억원)` }, min: x0, max: x1 }, y: { title: { display: true, text: yTitle }, ...(met === 'ratio' ? { min: Math.max(0, Math.floor(Math.min(...pts.map(p => p.y), 20) - 2)), max: Math.ceil(Math.max(...pts.map(p => p.y), LABOR_CAP * 100) + 2) } : {}) } } },
     plugins: [ocLabelPlugin(pts, colorOf)] });
-  note.innerHTML = `${noteHtml} 점을 누르면 그 매장의 피드백 그래프로 이동합니다.`;
+  note.innerHTML = noteHtml ? `${noteHtml} 점을 누르면 그 매장의 피드백 그래프로 이동합니다.` : '';
 }
 
 // ---------- 매장 피드백: 매장별 그래프 ----------
