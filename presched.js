@@ -101,7 +101,7 @@ function psCss() {
 .ps-badge{display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;font-weight:700}.ps-t{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
 .ps-t th{background:var(--surface-1,#f6f6f6);padding:6px 6px;text-align:right;font-weight:600;color:#555;border-bottom:1px solid var(--line);white-space:normal;vertical-align:bottom}.ps-t td{padding:7px 6px;text-align:right;border-bottom:1px solid #eee;word-break:keep-all}
 .ps-t th.l,.ps-t td.l{text-align:left}.ps-t tr.rowlink{cursor:pointer}.ps-t tr.rowlink:hover{background:#f7f9f4}.ps-pos{color:#b32d2d;font-weight:700}.ps-neg{color:#2d7a0b;font-weight:700}
-.ps-in{height:28px;width:92px;text-align:right;font-size:13px;padding:0 6px}.ps-note{font-size:12px;color:#666;line-height:1.7}.ps-warn{background:#fff8d6;border:1px solid #e8d675;padding:8px 12px;border-radius:4px;font-size:12px;margin:0 0 12px}
+.ps-t input.ps-in{height:28px;width:92px;text-align:right;font-size:13px;font-weight:500;padding:0 6px}.ps-note{font-size:12px;color:#666;line-height:1.7}.ps-warn{background:#fff8d6;border:1px solid #e8d675;padding:8px 12px;border-radius:4px;font-size:12px;margin:0 0 12px}
 @media(max-width:840px){.ps-cards{grid-template-columns:1fr 1fr}}`;
   document.head.appendChild(s);
 }
@@ -186,19 +186,17 @@ function psRenderUp() {
     const e = r.exp[i], a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {}, dayPlan = ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+a[k] || 0) + (+b[k] || 0), 0);
     const tgt = r.salesWeek ? r.t1 * e.v / r.salesWeek : 0, gp = tgt && dayPlan ? dayPlan - tgt : null, srcL = { edit: '수정됨', forecast: '확정 예측', recent: '최근 평균', none: '-' }[e.src];
     const ot = p => `<input type="number" class="ps-in" data-ot="${p}" data-d="${d}" min="0" step="0.5" value="${(({ foh: a, boh: b })[p].mate_ot_h) || ''}" ${(({ foh: a, boh: b })[p].work_date ? '' : 'disabled title="먼저 스케줄을 올려 주세요"')}>`;
-    return `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td><input type="number" class="ps-in" style="width:110px" data-sales="${d}" min="0" step="100000" value="${Math.round(e.v) || ''}"> <span style="font-size:10px;color:${e.src === 'edit' ? '#b35a10' : '#888'}">${srcL}</span></td>
+    return `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td><input type="number" class="ps-in" style="width:130px" data-sales="${d}" min="0" step="100000" value="${Math.round(e.v) || ''}"> <span style="font-size:10px;color:${e.src === 'edit' ? '#b35a10' : '#888'}">${srcL}</span></td>
       <td>${tgt ? won(tgt) + 'h' : '-'}</td><td>${a.work_date ? won((+a.ft_h || 0) + (+a.mate_h || 0)) : '-'}</td><td>${ot('foh')}</td><td>${b.work_date ? won((+b.ft_h || 0) + (+b.mate_h || 0)) : '-'}</td><td>${ot('boh')}</td>
       <td><b>${dayPlan ? won(dayPlan) + 'h' : '-'}</b></td><td>${gp == null ? '-' : `<span class="${gp > 0.5 ? 'ps-pos' : 'ps-neg'}">${psH(gp)}</span>`}</td></tr>`;
   };
   $('psBody').innerHTML = `<div class="ps-warn">임시 양식입니다. 로운 실제 스케줄 엑셀 양식을 받으면 읽는 부분만 바꿉니다. 사람 이름·사번은 읽지도 저장하지도 않습니다. 메이트 OT는 엑셀에 쓰지 말고 아래 표에 직접 입력하세요.</div>
-    <div class="plan-actions"><button id="psTpl" class="btn btn-sm" type="button">업로드 양식 받기 ⬇</button>
-      <span class="ps-badge" style="background:${PS_ST[r.st].bg};color:${PS_ST[r.st].c}">${PS_ST[r.st].label}</span><span style="font-size:12px;color:#555">${r.why}</span></div>
+    <div class="plan-actions"><span class="ps-badge" style="background:${PS_ST[r.st].bg};color:${PS_ST[r.st].c}">${PS_ST[r.st].label}</span><span style="font-size:12px;color:#555">${r.why}</span></div>
     <div class="ref-grid">${upBox('foh', '홀')}${upBox('boh', '주방')}</div>
     <h3 style="margin:18px 0 6px">${r.name} 일간 진단 <span style="font-size:12px;font-weight:400;color:#888">· 주 1차 목표 ${r.t1 ? won(r.t1) : '-'}h를 일 예상 매출 비율로 나눈 값</span></h3>
     <div class="tblwrap"><table class="ps-t"><colgroup><col style="width:10%"><col style="width:20%"><col style="width:10%"><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:11%"><col style="width:9%"><col style="width:9%"></colgroup>
     <thead><tr><th class="l">날짜</th><th>예상 매출(원)</th><th>1차 허용</th><th>홀 계획</th><th>홀 메이트 OT</th><th>주방 계획</th><th>주방 메이트 OT</th><th>계획 합계</th><th>Gap</th></tr></thead><tbody>${D.dates.map(dayRow).join('')}</tbody></table></div>
     <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트이며, 메이트 OT 칸은 계획 합계에 더해집니다.</p>`;
-  $('psTpl').onclick = psTemplate;
   ['foh', 'boh'].forEach(p => { $('psFile_' + p).onchange = e => psPick(p, e.target.files[0]); });
   document.querySelectorAll('#psBody input[data-sales]').forEach(i => i.onchange = () => psSaveSales(i.dataset.sales, i.value));
   document.querySelectorAll('#psBody input[data-ot]').forEach(i => i.onchange = () => psSaveOt(i.dataset.ot, i.dataset.d, i.value));
