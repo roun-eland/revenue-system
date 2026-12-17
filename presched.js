@@ -15,7 +15,7 @@ const PS_ST = {
   wait:  { label: '업로드 대기', c: '#555', bg: '#eee', ord: 4 },
   none:  { label: '미등록',   c: '#888', bg: '#f3f3f3', ord: 5 }
 };
-const PS_S = { week: null, tab: 'sum', store: null, data: null, parsed: { foh: null, boh: null } };
+const PS_S = { fileOf: {}, week: null, tab: 'sum', store: null, data: null, parsed: { foh: null, boh: null } };
 const psFmtD = s => `${+s.slice(5, 7)}/${+s.slice(8)}`;
 const psDow = s => new Date(s + 'T00:00:00').getDay();
 const psWd = s => '일월화수목금토'[psDow(s)];
@@ -181,7 +181,7 @@ function psRenderUp() {
   const r = psDiag(code), D = PS_S.data, pd = D.days[code] || {};
   const upBox = (p, label) => `<div class="card"><h3 style="margin:0 0 6px">${label} 스케줄 ${r[p === 'foh' ? 'hasFoh' : 'hasBoh'] ? '<span class="ps-badge" style="background:#e6f5d6;color:#2d7a0b">업로드됨</span>' : '<span class="ps-badge" style="background:#eee;color:#555">미업로드</span>'}</h3>
     <p class="dnote" style="margin:0 0 8px">양식의 날짜·정직원 시간·메이트 시간을 읽습니다. 같은 주를 다시 올리면 덮어씁니다(메이트 OT는 유지).</p>
-    <input type="file" id="psFile_${p}" accept=".xlsx,.xls,.csv"><p class="plan-msg" id="psMsg_${p}" style="margin-top:8px"></p><div id="psPrev_${p}"></div></div>`;
+    <input type="file" id="psFile_${p}" accept=".up,.xlsx,.xls,.csv"><p class="plan-msg" id="psMsg_${p}" style="margin-top:8px"></p><div id="psPrev_${p}"></div></div>`;
   const dayRow = (d, i) => {
     const e = r.exp[i], a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {}, dayPlan = ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+a[k] || 0) + (+b[k] || 0), 0);
     const tgt = r.salesWeek ? r.t1 * e.v / r.salesWeek : 0, gp = tgt && dayPlan ? dayPlan - tgt : null, srcL = { edit: '수정됨', forecast: '확정 예측', recent: '최근 평균', none: '-' }[e.src];
@@ -221,25 +221,49 @@ const psNum = v => { const n = parseFloat(String(v == null ? '' : v).replace(/[^
 function psPick(part, file) {
   const msg = $('psMsg_' + part), prev = $('psPrev_' + part); if (!file) return;
   msg.className = 'plan-msg'; msg.textContent = '읽는 중…'; prev.innerHTML = '';
+  PS_S.fileOf[part] = file.name || "";
   const rd = new FileReader();
   rd.onload = e => {
     try {
       const wb = XLSX.read(e.target.result, { type: 'array' }), rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
-      const hi = rows.findIndex(r => r.some(c => /날짜|일자/.test(String(c)))); if (hi < 0) throw new Error('"날짜" 열이 있는 머리글 행을 찾지 못했습니다');
-      const h = rows[hi].map(c => String(c)), ix = re => h.findIndex(c => re.test(c));
-      const iD = ix(/날짜|일자/), iP = ix(/파트/), iF = ix(/정직원/), iM = ix(/^메이트(?!.*OT)/i);
-      if (iF < 0 && iM < 0) throw new Error('"정직원 시간" 또는 "메이트 시간" 열을 찾지 못했습니다');
-      const ws = PS_S.week, set = new Set(psWeekDates(ws)), want = part === 'foh' ? '홀' : '주방', out = {}; let skipped = 0, otherPart = 0;
-      for (const r of rows.slice(hi + 1)) {
-        const d = psParseDate(r[iD], ws); if (!d) continue;
-        if (!set.has(d)) { skipped++; continue; }
-        const pv = iP >= 0 ? String(r[iP]).trim() : ''; if (pv && !pv.startsWith(want)) { otherPart++; continue; }
-        const o = out[d] = out[d] || { ft: 0, mate: 0 }; o.ft += iF >= 0 ? psNum(r[iF]) : 0; o.mate += iM >= 0 ? psNum(r[iM]) : 0;
+      const ws = PS_S.week, set = new Set(psWeekDates(ws)), want = part === 'foh' ? '홀' : '주방', out = {}; let skipped = 0, otherPart = 0, noPart = 0, srcNote = '';
+      const pi = rows.findIndex(r => r.includes('매장코드') && r.includes('근무시간'));
+      if (pi >= 0) {
+        // 애슐리 스케줄링 도구가 만드는 PartInfo_*.up (#파트정보_업로드): 행 = 사람×일. 이름·아이디 열은 읽지 않는다(저장 금지).
+        const h = rows[pi].map(c => String(c)), ix = n => h.indexOf(n), iD = ix('일자'), iT = ix('근무구분'), iAm = ix('오전파트'), iPm = ix('오후파트'), iH = ix('근무시간'), iS = ix('매장코드');
+        const cls = p => !p ? '' : /홀/.test(p) ? 'foh' : 'boh', isFt = t => /정직원|정규|직원|관리/.test(t) && !/메이트|알바|파트타임/.test(t);
+        const codes = new Set();
+        for (const r of rows.slice(pi + 1)) {
+          const hr = psNum(r[iH]); if (!(hr > 0)) continue;
+          const d = psParseDate(r[iD], ws); if (!d) continue;
+          if (!set.has(d)) { skipped++; continue; }
+          if (iS >= 0 && r[iS] !== '' && r[iS] !== 0) codes.add(String(r[iS]));
+          const am = String(r[iAm] || '').trim(), pm = String(r[iPm] || '').trim(), ca = cls(am), cp = cls(pm);
+          const sh = am && pm ? [[ca, hr / 2], [cp, hr / 2]] : am ? [[ca, hr]] : pm ? [[cp, hr]] : [['', hr]];
+          const ft = isFt(String(r[iT] || '').trim());
+          for (const [c, v] of sh) {
+            if (c === '') noPart += v > 0 ? 1 : 0;
+            if (c !== '' && c !== part) { otherPart++; continue; }
+            const o = out[d] = out[d] || { ft: 0, mate: 0 }; if (ft) o.ft += v; else o.mate += v;
+          }
+        }
+        srcNote = ' · PartInfo(.up) 형식' + (codes.size ? ' · 파일 매장코드 ' + [...codes].join(',') : '');
+      } else {
+        const hi = rows.findIndex(r => r.some(c => /날짜|일자/.test(String(c)))); if (hi < 0) throw new Error('"날짜" 열이 있는 머리글 행을 찾지 못했습니다');
+        const h = rows[hi].map(c => String(c)), ix = re => h.findIndex(c => re.test(c));
+        const iD = ix(/날짜|일자/), iP = ix(/파트/), iF = ix(/정직원/), iM = ix(/^메이트(?!.*OT)/i);
+        if (iF < 0 && iM < 0) throw new Error('"정직원 시간" 또는 "메이트 시간" 열을 찾지 못했습니다');
+        for (const r of rows.slice(hi + 1)) {
+          const d = psParseDate(r[iD], ws); if (!d) continue;
+          if (!set.has(d)) { skipped++; continue; }
+          const pv = iP >= 0 ? String(r[iP]).trim() : ''; if (pv && !pv.startsWith(want)) { otherPart++; continue; }
+          const o = out[d] = out[d] || { ft: 0, mate: 0 }; o.ft += iF >= 0 ? psNum(r[iF]) : 0; o.mate += iM >= 0 ? psNum(r[iM]) : 0;
+        }
       }
-      const ds = Object.keys(out).sort(); if (!ds.length) throw new Error(`이 주차(${psFmtD(ws)}~${psFmtD(lcAddDay(ws, 6))}) 날짜의 ${want} 행이 없습니다`);
+      const ds = Object.keys(out).sort(); if (!ds.length) throw new Error(`이 주차(${psFmtD(ws)}~${psFmtD(lcAddDay(ws, 6))}) 날짜의 ${want} 근무가 없습니다`);
       PS_S.parsed[part] = out;
       const tot = ds.reduce((t, d) => t + out[d].ft + out[d].mate, 0);
-      msg.className = 'plan-msg ok'; msg.textContent = `${ds.length}일 · 합계 ${won(tot)}h를 읽었습니다${skipped ? ` · 다른 주차 ${skipped}행 제외` : ''}${otherPart ? ` · 다른 파트 ${otherPart}행 제외` : ''}`;
+      msg.className = 'plan-msg ok'; msg.textContent = `${ds.length}일 · 합계 ${won(tot)}h를 읽었습니다${srcNote}${noPart ? ` · 파트 미지정 ${noPart}건은 이 파일의 파트로 계산${PS_S.fileOf.foh && PS_S.fileOf.foh === PS_S.fileOf.boh ? ` — 같은 파일을 홀·주방에 모두 올리면 이 근무가 두 번 계산됩니다` : ''}` : ''}${skipped ? ` · 다른 주차 ${skipped}행 제외` : ''}${otherPart ? ` · 다른 파트 ${otherPart}행 제외` : ''}`;
       prev.innerHTML = `<table class="ps-t" style="margin-top:8px"><thead><tr><th class="l">날짜</th><th>정직원</th><th>메이트</th></tr></thead><tbody>${ds.map(d => `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td>${won(out[d].ft)}h</td><td>${won(out[d].mate)}h</td></tr>`).join('')}</tbody></table>
         <div class="plan-actions" style="margin:10px 0 0"><button class="btn btn-sm" type="button" id="psSave_${part}">${want} 스케줄 저장</button></div>`;
       $('psSave_' + part).onclick = () => psSaveParsed(part);
