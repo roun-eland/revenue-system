@@ -29,13 +29,13 @@ function buildFbControls() {
     const o = document.createElement('option'); o.value = v; o.textContent = `${y}년 ${m}월`; mo.appendChild(o);
     m++; if (m > 12) { m = 1; y++; } if (y === 2028) break;
   }
-  st.value = 'RU019'; mo.value = '2026-09'; // 표 비교 기준월(9월)이 기본 — 그래프와 표가 같은 달을 보게
+  st.value = 'RU025'; mo.value = '2026-09'; // 표 비교 기준월(9월)이 기본 — 그래프와 표가 같은 달을 보게
   st.onchange = loadFeedback; mo.onchange = loadFeedback;
 }
 
 async function loadFeedback() {
   buildFbControls();
-  otHideOptions($('fbStore'), c => otHidden(c, $('fbMonth').value));
+  otHideOptions($('fbStore'), c => otHidden(c, $('fbMonth').value) || !!OT_CLOSE_FROM[c]); // 폐점 매장(신촌)은 피드백 목록에서 항상 숨김 (2026-12-17 사용자 지시)
   const code = $('fbStore').value, ym = $('fbMonth').value;
   const s = OT_DATA[code];
   const box = $('fbBody');
