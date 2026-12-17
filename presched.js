@@ -186,7 +186,7 @@ function psRenderUp() {
     const e = r.exp[i], a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {}, dayPlan = ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+a[k] || 0) + (+b[k] || 0), 0);
     const tgt = r.salesWeek ? r.t1 * e.v / r.salesWeek : 0, gp = tgt && dayPlan ? dayPlan - tgt : null, srcL = { edit: '수정됨', forecast: '확정 예측', recent: '최근 평균', none: '-' }[e.src];
     const ot = p => `<input type="number" class="ps-in" data-ot="${p}" data-d="${d}" min="0" step="0.5" value="${(({ foh: a, boh: b })[p].mate_ot_h) || ''}" ${(({ foh: a, boh: b })[p].work_date ? '' : 'disabled title="먼저 스케줄을 올려 주세요"')}>`;
-    return `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td><input type="number" class="ps-in" style="width:130px" data-sales="${d}" min="0" step="100000" value="${Math.round(e.v) || ''}"> <span style="font-size:10px;color:${e.src === 'edit' ? '#b35a10' : '#888'}">${srcL}</span></td>
+    return `<tr><td class="l">${psFmtD(d)}(${psWd(d)})</td><td><input type="number" class="ps-in" style="width:96px" data-sales="${d}" min="0" step="1" value="${Math.round(e.v / 10000) || ''}"> <span style="font-size:10px;color:${e.src === 'edit' ? '#b35a10' : '#888'}">${srcL}</span></td>
       <td>${tgt ? won(tgt) + 'h' : '-'}</td><td>${a.work_date ? won((+a.ft_h || 0) + (+a.mate_h || 0)) : '-'}</td><td>${ot('foh')}</td><td>${b.work_date ? won((+b.ft_h || 0) + (+b.mate_h || 0)) : '-'}</td><td>${ot('boh')}</td>
       <td><b>${dayPlan ? won(dayPlan) + 'h' : '-'}</b></td><td>${gp == null ? '-' : `<span class="${gp > 0.5 ? 'ps-pos' : 'ps-neg'}">${psH(gp)}</span>`}</td></tr>`;
   };
@@ -195,7 +195,7 @@ function psRenderUp() {
     <div class="ref-grid">${upBox('foh', '홀')}${upBox('boh', '주방')}</div>
     <h3 style="margin:18px 0 6px">${r.name} 일간 진단 <span style="font-size:12px;font-weight:400;color:#888">· 주 1차 목표 ${r.t1 ? won(r.t1) : '-'}h를 일 예상 매출 비율로 나눈 값</span></h3>
     <div class="tblwrap"><table class="ps-t"><colgroup><col style="width:10%"><col style="width:20%"><col style="width:10%"><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:11%"><col style="width:9%"><col style="width:9%"></colgroup>
-    <thead><tr><th class="l">날짜</th><th>예상 매출(원)</th><th>1차 허용</th><th>홀 계획</th><th>홀 메이트 OT</th><th>주방 계획</th><th>주방 메이트 OT</th><th>계획 합계</th><th>Gap</th></tr></thead><tbody>${D.dates.map(dayRow).join('')}</tbody></table></div>
+    <thead><tr><th class="l">날짜</th><th>예상 매출(만원)</th><th>1차 허용</th><th>홀 계획</th><th>홀 메이트 OT</th><th>주방 계획</th><th>주방 메이트 OT</th><th>계획 합계</th><th>Gap</th></tr></thead><tbody>${D.dates.map(dayRow).join('')}</tbody></table></div>
     <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트이며, 메이트 OT 칸은 계획 합계에 더해집니다.</p>`;
   ['foh', 'boh'].forEach(p => { $('psFile_' + p).onchange = e => psPick(p, e.target.files[0]); });
   document.querySelectorAll('#psBody input[data-sales]').forEach(i => i.onchange = () => psSaveSales(i.dataset.sales, i.value));
@@ -285,7 +285,7 @@ async function psSaveParsed(part) {
 }
 async function psSaveSales(date, val) {
   const code = PS_S.store, ws = PS_S.week, wk = PS_S.data.weeks[code] || { exp_sales: {} }, es = { ...(wk.exp_sales || {}) };
-  if (val === '' || val == null) delete es[date]; else es[date] = +val;
+  if (val === '' || val == null) delete es[date]; else es[date] = Math.round(+val * 10000); // 화면은 만원 단위, 저장은 원
   const msg = $('psDayMsg');
   const up = await sb.from('ot_sched_weeks').upsert({ store_code: code, week_start: ws, exp_sales: es, foh_at: wk.foh_at || null, boh_at: wk.boh_at || null, updated_at: new Date().toISOString() }, { onConflict: 'store_code,week_start' });
   if (up.error) { msg.className = 'plan-msg err'; msg.textContent = '저장 실패: ' + up.error.message; return; }
