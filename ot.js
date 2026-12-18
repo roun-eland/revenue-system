@@ -32,17 +32,16 @@ let ROSTER = {}; // ym -> { 매장코드 -> { 직급: 인원 } }
 let ROSTER_SIDE = {}; // ym -> { 매장코드 -> { foh, boh } } — 홀 관리자(FOH)·주방 관리자(BOH) 인원
 async function loadRoster() {
   ROSTER = {}; ROSTER_SIDE = {};
-  try {
-    const { data } = await sb.from('ot_staff_roster_side').select('ym,store_code,foh,boh').limit(2000);
-    for (const r of data || []) (ROSTER_SIDE[r.ym] = ROSTER_SIDE[r.ym] || {})[r.store_code] = { foh: r.foh, boh: r.boh };
-  } catch (e) { /* 없으면 관리자 홀/주방 구분만 생략 */ }
-  try {
-    const { data } = await sb.from('ot_staff_roster').select('ym,store_code,grade,headcount').limit(5000);
-    for (const r of data || []) {
-      const byStore = (ROSTER[r.ym] = ROSTER[r.ym] || {});
-      (byStore[r.store_code] = byStore[r.store_code] || {})[r.grade] = r.headcount;
-    }
-  } catch (e) { /* 테이블 접근 실패 시 시드 구성만 사용 */ }
+  const safe = p => p.then(r => r, () => ({ data: null })); // 테이블 접근 실패 시 시드 구성만 사용
+  const [side, ros] = await Promise.all([
+    safe(sb.from('ot_staff_roster_side').select('ym,store_code,foh,boh').limit(2000)),
+    safe(sb.from('ot_staff_roster').select('ym,store_code,grade,headcount').limit(5000))
+  ]);
+  for (const r of side.data || []) (ROSTER_SIDE[r.ym] = ROSTER_SIDE[r.ym] || {})[r.store_code] = { foh: r.foh, boh: r.boh };
+  for (const r of ros.data || []) {
+    const byStore = (ROSTER[r.ym] = ROSTER[r.ym] || {});
+    (byStore[r.store_code] = byStore[r.store_code] || {})[r.grade] = r.headcount;
+  }
 }
 function sideFor(code, ym) {
   const k = Object.keys(ROSTER_SIDE).filter(m => m <= ym && ROSTER_SIDE[m][code]).sort().pop();
@@ -167,8 +166,9 @@ async function enterApp(user) {
   } catch (e) { /* 테이블 미생성 시 무시 */ }
   const isPlanner = currentRole === 'planner';
   $('roleChip').textContent = isPlanner ? '기획자' : '매장 관리자';
-  // 직급 단가: planner만 DB에서 로드 (RLS가 비-planner 조회 차단)
-  if (isPlanner) {
+  // 직급 단가(planner만, RLS가 비-planner 조회 차단)와 각종 기준 데이터를 한꺼번에 받는다 (서버 왕복 1회분 시간으로 끝남, 2026-12-18 속도 개선)
+  otIsPlanner = isPlanner;
+  const gradesP = !isPlanner ? Promise.resolve() : (async () => {
     try {
       const { data } = await sb.from('ot_grades').select('grade,std_monthly_cost,allowance');
       if (data && data.length) {
@@ -176,19 +176,11 @@ async function enterApp(user) {
         for (const g of data) { gradeCost[g.grade] = g.std_monthly_cost; gradeAllow[g.grade] = g.allowance || 0; }
       }
     } catch (e) { /* 실패 시 평균 단가 폴백 */ }
-  }
-  await loadRoster();
-  await loadStandardPlans();
-  await loadStoreAdjust();
-  await loadFtPay();
-  await loadStdBaselines();
-  await loadActualCoverage();
-  await loadSfRuns();
-  // 기준정보·실적 입력은 planner 전용 (manager = 대시보드·계획·피드백만), 전사 대시보드는 모두 공개
-  document.querySelector('#otNav button[data-view="actual"]').hidden = !isPlanner; // 기준정보는 실적 입력 화면 아래에 함께 보인다 (2026-12-17)
-  renderDash();
-  if (isPlanner) renderRef();
-  await buildPlanInputs(); render();
+  })();
+  await Promise.all([gradesP, loadRoster(), loadStandardPlans().then(() => loadStdBaselines()), loadStoreAdjust(), loadFtPay(), loadActualCoverage(), loadSfRuns()]);
+  // 실적 입력은 planner 전용 (기준정보는 그 화면 아래에 함께 표시), 전사 대시보드는 모두 공개
+  document.querySelector('#otNav button[data-view="actual"]').hidden = !isPlanner;
+  // 처음 연 화면만 그린다 — 대시보드·기준정보·계획 시뮬레이션은 showView가 처음 열릴 때 그린다
   showView(window.navStart ? navStart('dash') : 'dash');
 }
 // 표준 사용 계획표(F4) 로드 — 평일·주말이 모두 있는 매장만 유효, 없거나 실패하면 임시 기준(엔진)으로 폴백
@@ -377,10 +369,16 @@ $('loginForm').addEventListener('submit', async e => {
 $('logoutBtn').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 
 // ---------- 내비게이션 (PRD §7 순서) ----------
+// 화면별 첫 계산 여부 — 안 여는 화면은 계산하지 않는다 (속도). planBuilt: 계획 시뮬레이션 입력칸
+let otIsPlanner = false, planBuilt = false; const viewDone = {};
+async function ensurePlan() { planBuilt = true; await buildPlanInputs(); render(); }
 function showView(v) {
   document.querySelectorAll('#otNav button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   for (const k of ['dash','presched','plan','feedback','actual','ref']) $('view-' + k).hidden = (k !== v && !(k === 'ref' && v === 'actual')); // 기준정보는 실적 입력 아래에 함께 표시 (2026-12-17)
   // M2 화면은 진입 시 로드 (ot-actuals.js)
+  if (v === 'dash' && !viewDone.dash) { viewDone.dash = true; renderDash(); }
+  if (v === 'actual' && otIsPlanner && !viewDone.ref) { viewDone.ref = true; renderRef(); }
+  if (v === 'plan' && !planBuilt) ensurePlan();
   if (v === 'feedback' && typeof loadFeedback === 'function') loadFeedback();
   if (v === 'actual' && typeof initActualViews === 'function') initActualViews();
   if (v === 'presched' && typeof initPresched === 'function') initPresched();

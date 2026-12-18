@@ -637,7 +637,8 @@ async function saveRoster() {
     const n = rosterDraft.stores.length;
     rosterDraft = null; $('acRosterPreview').innerHTML = ''; btn.hidden = true;
     report('acRosterMsg', 'ok', `저장됨: <b>${ym.replace('-', '년 ')}월</b>부터 ${n}개 매장 직급별 인원 — 계획 시뮬레이션·전사 대시보드에 반영됩니다 · 성명·전화번호는 저장되지 않았습니다`);
-    loadStaff(sel.value); render(); renderDash();
+    if (planBuilt) { loadStaff(sel.value); render(); }
+    renderDash();
   } catch (e) { report('acRosterMsg', 'err', '실패: ' + e.message); }
   btn.disabled = false;
 }
