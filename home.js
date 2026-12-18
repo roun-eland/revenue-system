@@ -84,16 +84,21 @@ async function fillDemand() {
     bullets.map(b => '· ' + esc(b)).join('<br>')));
 }
 
-async function fetchRows(build, pageSize = 1000) {
-  const acc = [];
-  for (let i = 0; ; i++) {
-    const { data, error } = await build().range(i * pageSize, i * pageSize + pageSize - 1);
-    if (error) throw error;
-    acc.push(...data);
-    if (data.length < pageSize) break;
+// 1000행씩 나뉘는 조회를 순서대로 받으면 페이지 수만큼 서버 왕복을 기다린다. 첫 페이지를 받아 더 있으면 6페이지씩 동시에 받는다 (2026-12-18 속도 개선).
+async function fetchRows(build, size = 1000) {
+  const get = async i => { const { data, error } = await build().range(i * size, i * size + size - 1); if (error) throw error; return data || []; };
+  const first = await get(0);
+  if (first.length < size) return first;
+  const acc = first.slice();
+  for (let b = 1; ; b += 6) {
+    const pages = await Promise.all([0, 1, 2, 3, 4, 5].map(k => get(b + k)));
+    for (const p of pages) { acc.push(...p); if (p.length < size) return acc; }
   }
-  return acc;
 }
+
+// 월 합계 RPC는 DB에서 몇 초 걸려 한 번만 부르고 결과를 같이 쓴다
+let monthlyTotalsP = null;
+const monthlyTotals = () => monthlyTotalsP || (monthlyTotalsP = sb.rpc('material_usage_monthly_totals').then(r => r));
 
 // ================= 매출: 현재월 예상매출 · 동일매장 성장율 (sales.js renderBrand와 같은 계산) =================
 const SF_PAST_HOLIDAYS = new Set(['2025-08-15', '2025-10-03', '2025-10-05', '2025-10-06', '2025-10-07',
@@ -149,7 +154,7 @@ async function fillSales() {
 
 // ================= 원가: 현재월 누적 원가율 (app.js loadCostTrend와 같은 식: 자재 실사용액 ÷ 순매출(외형÷1.1)) =================
 async function fillCost() {
-  const { data: tot, error } = await sb.rpc('material_usage_monthly_totals');
+  const { data: tot, error } = await monthlyTotals();
   if (error) throw error;
   const costBy = {};
   (tot || []).forEach(r => { const m = (r.usage_month || '').slice(0, 7); if (m) costBy[m] = (costBy[m] || 0) + (Number(r.total_amount) || 0); });
@@ -312,7 +317,7 @@ async function renderTrend() {
   const [sRows, ssRows, usageRes, manualRes] = await Promise.all([
     fetchRows(() => sb.from('ot_sales_daily').select('sales_date,total').gte('sales_date', from).lt('sales_date', endEx).order('sales_date').order('store_code')),
     fetchRows(() => sb.from('store_sales').select('sales_date,sales_total').gte('sales_date', from).lt('sales_date', endEx).order('id')),
-    sb.rpc('material_usage_monthly_totals'),
+    monthlyTotals(),
     sb.from('ot_labor_ratio_actual').select('ym,ratio')   // 사용자 제공 월 인건비율 실적(확정치) — 있는 달은 계산 대신 이 값
   ]);
   const manual = {};

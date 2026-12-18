@@ -114,18 +114,21 @@ let REVIEWS = [];            // cx_reviews 전체
 let ACTIONS = new Map();     // review_id -> {action_text, status}
 let REDFLAGS = [];           // cx_red_flags
 
-async function loadReviews() {
-  const acc = [];
-  for (let i = 0; ; i++) {
-    const { data, error } = await sb.from('cx_reviews')
-      .select('id,store_code,sale_date,sale_time,age_group,rating,taste,service,clean,price,best_menus,worst_menus,body,categories,red_flag,red_keyword')
-      .order('id')
-      .range(i * 1000, i * 1000 + 999);
-    if (error) throw error;
-    acc.push(...data);
-    if (data.length < 1000) break;
+// 1000행씩 나뉘는 조회를 순서대로 받으면 페이지 수만큼 서버 왕복을 기다린다. 첫 페이지를 받아 더 있으면 6페이지씩 동시에 받는다 (2026-12-18 속도 개선).
+async function fetchPaged(build, size = 1000) {
+  const get = async i => { const { data, error } = await build().range(i * size, i * size + size - 1); if (error) throw error; return data || []; };
+  const first = await get(0);
+  if (first.length < size) return first;
+  const acc = first.slice();
+  for (let b = 1; ; b += 6) {
+    const pages = await Promise.all([0, 1, 2, 3, 4, 5].map(k => get(b + k)));
+    for (const p of pages) { acc.push(...p); if (p.length < size) return acc; }
   }
-  REVIEWS = acc;
+}
+async function loadReviews() {
+  REVIEWS = await fetchPaged(() => sb.from('cx_reviews')
+    .select('id,store_code,sale_date,sale_time,age_group,rating,taste,service,clean,price,best_menus,worst_menus,body,categories,red_flag,red_keyword')
+    .order('id'));
 }
 async function loadActions() {
   const { data, error } = await sb.from('cx_actions').select('review_id,action_text,status');
