@@ -4845,24 +4845,24 @@ async function loadStoreDash() {
   $('#sdashTable').innerHTML = '<tbody><tr><td style="padding:18px;color:var(--muted)">불러오는 중…</td></tr></tbody>';
   $('#sdashFreshTable').innerHTML = '';
 
-  const [{ data: usage }, { data: sales }, { data: targets }, { data: fixedPrices }] = await Promise.all([
-    fetchAllRows('material_usage', q => q.gte('period_end', weeks[0].periodEnd).lte('period_end', to),
-      'store_code,store_name,remark,material_code,material_name,conversion_factor,actual_usage_qty,actual_usage_amount,current_stock_qty,period_end'),
+  // 자재 사용량 수만 행을 받아 화면에서 더하던 것을 DB 함수(store_dash_usage)가 매장·주차별로 합산해 준다 (2026-12-18 속도 개선).
+  // 함수는 예전 계산과 같은 규칙(축산 고정단가 자재는 금액÷고정단가로 그램 역산, 돼지고기 이름 규칙, 신선자재=마지막 실사 주의 농산)을 쓴다.
+  const [{ data: agg, error: aggErr }, { data: sales }, { data: targets }] = await Promise.all([
+    sb.rpc('store_dash_usage', { p_from: weeks[0].periodEnd, p_to: to }),
     fetchAllRows('store_sales', q => q.gte('sales_date', from).lte('sales_date', to),
       'store_code,store_name,sales_date,sales_total,customers_total'),
     // cost_targets는 PK가 store_code라 fetchAllRows(order by id)를 못 쓴다 — 17행이라 단건 조회로 충분
     sb.from('cost_targets').select('store_code,target_pct'),
-    sb.from('material_fixed_price').select('material_code,price_per_kg'),
   ]);
   if (my !== sdashToken) return;
-  if (!(usage || []).length) {
-    $('#sdashTable').innerHTML = `<tbody><tr><td style="padding:18px;color:var(--muted)">${inp.value} 자재 사용량 데이터가 없습니다 — 데이터 › 업로드에서 주차 자재를 올려주세요.</td></tr></tbody>`;
+  if (aggErr) {
+    $('#sdashTable').innerHTML = `<tbody><tr><td style="padding:18px;color:var(--crit)">불러오지 못했습니다: ${esc(aggErr.message)}</td></tr></tbody>`;
     return;
   }
-  // 축산 고정단가 등록된 자재는 여기서도 금액÷고정단가로 그램을 역산한다 — computeMenuConsumption과
-  // 같은 보정([[project_roun_consumption_model_pitfalls]]류, 자재코드 1건당 단가 1개).
-  const fixedPriceByCode = new Map();
-  (fixedPrices || []).forEach(r => { if (r.price_per_kg > 0) fixedPriceByCode.set(r.material_code, Number(r.price_per_kg)); });
+  if (!(agg?.weeks || []).length) {
+    $('#sdashTable').innerHTML = `<tbody><tr><td style="padding:18px;color:var(--muted)">${inp.value} 자재 사용량 데이터가 없습니다 — 데이터 › 업로드에서 등록하면 표시됩니다.</td></tr></tbody>`;
+    return;
+  }
   const targetBy = new Map((targets || []).map(t => [t.store_code, Number(t.target_pct)]));
   const weekIdxByEnd = new Map(weeks.map((w, i) => [w.periodEnd, i]));
   const weekOfDate = d => weeks.findIndex(w => d >= w.periodStart && d <= w.periodEnd);
@@ -4875,22 +4875,15 @@ async function loadStoreDash() {
     name: '', wAmt: weeks.map(() => 0), wNet: weeks.map(() => 0),
     g: 0, gMeat: 0, amtMeat: 0, gPork: 0, cust: 0,
   }).get(code);
-  (usage || []).forEach(r => {
-    const s = S(r.store_code);
-    if (r.store_name) s.name = r.store_name;
-    const wi = weekIdxByEnd.get(r.period_end);
-    const amt = Number(r.actual_usage_amount) || 0;
+  agg.weeks.forEach(r => {
+    const s = S(r.s);
+    if (r.name) s.name = r.name;
+    const wi = weekIdxByEnd.get(r.pe);
+    const amt = Number(r.amt) || 0;
     if (wi != null) s.wAmt[wi] += amt;
     if (wi == null || !inMonth[wi]) return; // 우측 지표(소비량·축산)는 기준월 주차만
-    const fixedPrice = fixedPriceByCode.get(r.material_code);
-    const grams = (fixedPrice && r.actual_usage_amount != null)
-      ? (Number(r.actual_usage_amount) / fixedPrice) * 1000
-      : (Number(r.actual_usage_qty) || 0) * (Number(r.conversion_factor) || 0);
-    s.g += grams;
-    if (r.remark === '축산') {
-      s.gMeat += grams; s.amtMeat += amt;
-      if (PORK_RE.test(r.material_name || '')) s.gPork += grams;
-    }
+    s.g += Number(r.g) || 0;
+    s.gMeat += Number(r.gm) || 0; s.amtMeat += Number(r.am) || 0; s.gPork += Number(r.gp) || 0;
   });
   (sales || []).forEach(r => {
     if (!stores.has(r.store_code)) return; // 자재 데이터 없는 매장은 표에서 제외
@@ -4975,8 +4968,8 @@ async function loadStoreDash() {
     (targetBy.size ? '' : ' · 목표 원가율 미등록 — 등록되면 목표대비·색상이 그 기준으로 바뀝니다(현재는 브랜드 평균 대비)');
 
   // ---- 신선자재 재고일수 (그 달의 마지막 자재 등록 주차 기준) ----
-  const lastEnd = (usage || []).reduce((m2, r) => (r.period_end > m2 ? r.period_end : m2), '');
-  const fresh = (usage || []).filter(r => r.remark === '농산' && r.period_end === lastEnd);
+  const lastEnd = agg.lastEnd || '';
+  const fresh = agg.fresh || [];
   $('#sdashFreshTitle').textContent = `신선자재 재고일수 (${lastEnd ? lastEnd.slice(5).replace('-', '/') + ' 실사 기준' : '데이터 없음'})`;
   if (!fresh.length) { $('#sdashFreshTable').innerHTML = ''; return; }
   // 핵심 10대 신선자재 — 기존 모니터링 시트와 동일 목록 고정 (얼갈이를 배추보다 먼저 매칭해 얼갈이배추 오분류 방지)
@@ -4991,12 +4984,11 @@ async function loadStoreDash() {
   };
   const freshByStore = new Map();
   fresh.forEach(r => {
-    const s = freshByStore.get(r.store_code) || freshByStore.set(r.store_code, { name: r.store_name, useG: 0, stockG: 0, mats: {} }).get(r.store_code);
-    const conv = Number(r.conversion_factor) || 0;
+    const s = freshByStore.get(r.s) || freshByStore.set(r.s, { name: r.name, useG: 0, stockG: 0, mats: {} }).get(r.s);
     // 자재별 재고일수는 그램 기준으로 합산 — 같은 품목(예: 배추)에 규격 다른 자재가 섞여도 안전
-    const useG = (Number(r.actual_usage_qty) || 0) * conv, stockG = (Number(r.current_stock_qty) || 0) * conv;
+    const useG = Number(r.u) || 0, stockG = Number(r.st) || 0;
     s.useG += useG; s.stockG += stockG;
-    const key = keyOf(r.material_name);
+    const key = keyOf(r.mat);
     if (key) {
       const prev = s.mats[key] || { u: 0, st: 0 };
       s.mats[key] = { u: prev.u + useG, st: prev.st + stockG };

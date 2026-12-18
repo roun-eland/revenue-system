@@ -1,0 +1,1 @@
+-- 2026-12-18 원가 매장 대시보드: 자재 사용량을 매장·주차별로 DB에서 합산(app.js loadStoreDash와 같은 규칙). 롤백: drop function store_dash_usage(date, date);
