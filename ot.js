@@ -157,7 +157,7 @@ async function init() {
 function showLogin() { location.replace('../'); }
 async function enterApp(user) {
   currentUser = user;
-  $('loginView').hidden = true; $('appView').hidden = false;
+  $('loginView').hidden = true; // appView는 첫 데이터가 준비된 뒤에 보여 준다(그 전엔 로딩 표시) — 아래 showView 직전
   $('whoEmail').textContent = user.email;
   // profiles가 있으면 role 반영 (없으면 planner로 동작 — M1은 기획자 계정만)
   try {
@@ -177,10 +177,12 @@ async function enterApp(user) {
       }
     } catch (e) { /* 실패 시 평균 단가 폴백 */ }
   })();
-  await Promise.all([gradesP, loadRoster(), loadStandardPlans().then(() => loadStdBaselines()), loadStoreAdjust(), loadFtPay(), loadActualCoverage(), loadSfRuns()]);
+  if (window.ocLoad) ocLoad().catch(() => {}); // 시간대별 근태·매출(대시보드 제안 열·매장 피드백용)을 미리 받아 둔다 — 아래 기준 데이터와 동시에
+  try { await Promise.all([gradesP, loadRoster(), loadStandardPlans().then(() => loadStdBaselines()), loadStoreAdjust(), loadFtPay(), loadActualCoverage(), loadSfRuns()]); } catch (e) { /* 일부 실패해도 화면은 연다 */ }
   // 실적 입력은 planner 전용 (기준정보는 그 화면 아래에 함께 표시), 전사 대시보드는 모두 공개
   document.querySelector('#otNav button[data-view="actual"]').hidden = !isPlanner;
   // 처음 연 화면만 그린다 — 대시보드·기준정보·계획 시뮬레이션은 showView가 처음 열릴 때 그린다
+  $('appView').hidden = false;
   showView(window.navStart ? navStart('dash') : 'dash');
 }
 // 표준 사용 계획표(F4) 로드 — 평일·주말이 모두 있는 매장만 유효, 없거나 실패하면 임시 기준(엔진)으로 폴백

@@ -16,12 +16,20 @@ const ocDtOf = iso => { const d = new Date(iso + 'T00:00:00'), wd = (d.getDay() 
 
 // ---------- 데이터 (8월~ 일별 근태·매출, 한 번만 불러와 재사용) ----------
 async function ocPaged(table, cols, dateCol) {
-  const out = [];
-  for (let i = 0; ; i++) {
-    const { data, error } = await sb.from(table).select(cols).gte(dateCol, '2026-08-01').order(dateCol).order('store_code').range(i * 1000, i * 1000 + 999);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < 1000) break;
+  // 1000행씩 나뉜 페이지를 3개씩 동시에 요청한다(순서대로 받으면 페이지 수만큼 서버 왕복을 기다림 — 2026-12-18 속도 개선)
+  const out = [], BATCH = 3;
+  for (let b = 0; ; b++) {
+    const res = await Promise.all(Array.from({ length: BATCH }, (_, k) => {
+      const i = b * BATCH + k;
+      return sb.from(table).select(cols).gte(dateCol, '2026-08-01').order(dateCol).order('store_code').range(i * 1000, i * 1000 + 999);
+    }));
+    let last = false;
+    for (const { data, error } of res) {
+      if (error) throw error;
+      out.push(...(data || []));
+      if (!data || data.length < 1000) { last = true; break; }
+    }
+    if (last) break;
   }
   return out;
 }

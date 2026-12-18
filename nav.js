@@ -183,8 +183,25 @@
     if (sidebar) render();
   }
 
+  // 다른 섹션 화면의 스크립트·스타일을 한가할 때 미리 받아 둔다 (2026-12-18 속도 개선) — 메뉴를 옮길 때 파일이 캐시에서 바로 열린다. 데이터 절약 모드면 하지 않는다.
+  function prefetchSections() {
+    try {
+      if (navigator.connection && navigator.connection.saveData) return;
+      ['labor', 'sales', 'pnl', 'home'].filter(id => id !== curId).forEach((id, i) => setTimeout(async () => {
+        try {
+          const base = new URL('../' + id + '/', location.href), html = await (await fetch(base.href + 'index.html')).text(), seen = new Set();
+          for (const m of html.matchAll(/(?:src|href)="([^"]+\.(?:js|css)(?:\?[^"]*)?)"/g)) {
+            const u = new URL(m[1], base).href; if (seen.has(u)) continue; seen.add(u);
+            const l = document.createElement('link'); l.rel = 'prefetch'; l.href = u; document.head.appendChild(l);
+          }
+        } catch (e) { /* 미리 받기 실패는 무시 */ }
+      }, 3000 + i * 1500));
+    } catch (e) { /* 무시 */ }
+  }
+
   function start() {
     if (OLD) { oldMode(); return; }
+    if (document.readyState === 'complete') prefetchSections(); else window.addEventListener('load', prefetchSections);
     const app = document.getElementById('appView');
     if (!app) return;
     const go = () => { if (!sidebar) { build(); loadWho(); } };

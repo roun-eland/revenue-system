@@ -33,6 +33,7 @@ textarea.paste{width:100%;min-height:90px;font:inherit;font-size:12px;padding:8p
 #view-hq{max-width:none}
 </style>
 <link rel="stylesheet" href="../nav.css?v=202610211230">
+<style>#bootLoad{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:12px;background:#fff;color:#666;font:14px/1.4 "Malgun Gothic",sans-serif}#bootLoad i{width:20px;height:20px;border:3px solid #e3e3e3;border-top-color:#82dc28;border-radius:50%;animation:bootspin .8s linear infinite}@keyframes bootspin{to{transform:rotate(360deg)}}#appView:not([hidden]) ~ #bootLoad{display:none}</style>
 </head>
 <body>
 
@@ -133,8 +134,10 @@ textarea.paste{width:100%;min-height:90px;font:inherit;font-size:12px;padding:8p
   </main>
 </div>
 
+<div id="bootLoad"><i></i><span>불러오는 중…</span></div>
+<script>setTimeout(function(){var b=document.getElementById("bootLoad");if(b)b.style.display="none"},15000)</script>
 <script src="../vendor/supabase.min.js"></script>
-<script src="../nav.js?v=202612171700"></script>
+<script src="../nav.js?v=202612181500"></script>
 <script src="../vendor/xlsx.full.min.js"></script>
 <script src="../export-tables.js?v=202610021415"></script>
 <script src="../supply-core.js?v=202610191830"></script>
