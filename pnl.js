@@ -225,9 +225,7 @@ async function loadData(ym) {
   const mateNow = {};
   for (const r of perCur.data || []) { const m = mateNow[r.store_code] = mateNow[r.store_code] || { mtd: 0, cover: '', salesNet: 0, days: 0 }; m.mtd += +r.mate_pay || 0; if (r.period_end > m.cover) m.cover = r.period_end; }
   for (const m of Object.values(mateNow)) m.days = +m.cover.slice(8);
-  const perHist = await sb.from('ot_labor_periods').select('store_code,period_start,period_end,mate_pay').gte('period_start', shiftYm(ym, -4) + '-01').lte('period_end', lastDay(ym)).limit(1000);   // 주휴수당 추정용 최근 몇 달
-  if (perHist.error) throw perHist.error;
-  addMateRecent(mateNow, perHist.data, ym);
+  addMateRecent(mateNow, [...(per.data || []), ...(perCur.data || [])], ym);
   for (const r of salesCur.data || []) { const m = mateNow[r.store_code]; if (m && r.sales_date <= m.cover) m.salesNet += (+r.total || 0) / 1.1; }
   const premAvg = m => { const v = [...EST_PREMIUM].filter(c => m[c] != null).map(c => m[c]); return v.length ? v.reduce((t, x) => t + x, 0) / v.length : null; };   // 이력 있는 프리미엄 매장의 단순 평균
   return { run, actualTo, ym, costYm, costRate, costSpan, brandCostRate, rYm, staff, base, mateRate, brandMateRate, premCost: premAvg(costRate), premMate: premAvg(mateRate), mateNow, est, subYm, subSpan, subRate, brandSubRate, premSub: premAvg(subRate) };
@@ -278,51 +276,38 @@ function ftFrac(code, ym) {
 //   메이트 급여는 스케줄로 정해져 매출만큼 바로 움직이지 않아, 남은 매출 × 비율보다 최근 일평균이 정확했다(11월 백테스트). 4주 대신 2주는 사용자 선택(최근 흐름 우선).
 //   최근 2주 급여대장이 7일 미만이면 예전 방식(남은 매출 × 누적·직전 달 비율), 이번 달 급여대장이 없으면 직전 달 비율 × 예상 순매출.
 //   신규 오픈 매장의 오픈 달 급여(오픈 전 교육·오픈 인력)는 다음 달부터 평균에 넣지 않는다. 공휴일·성수기 보정은 없다.
-// 메이트 주휴수당은 매월 15일에 한꺼번에 얹혀 온다. 2주 평균에 그대로 넣으면 남은 기간에 또 곱해지거나(15일이 평균 구간 안) 아예 빠지므로(밖),
-//   평균에서는 떼어 내고 이번 달 15일이 낀 급여가 아직 안 들어왔을 때만 한 번 더한다.
-//   크기 = 브랜드 전체의 최근 3개월 (15일 낀 급여 − 바로 앞뒤 급여) 를 '평소 며칠 치 급여'(k)로 환산 — 26년 9~11월은 매달 약 1,100만원으로 일정.
-//   매장별 차액은 공휴일·증원 때문에 들쭉날쭉해(음수도 나옴) 쓰지 않고, 매장 주휴수당 = k × 그 매장의 평소 하루 급여.
+// 남은 기간 메이트 급여 = 최근 2주 급여를 요일 계수(labor-calc.js MATE_DOW_COEF)로 나눠 '평일 하루치'를 구하고, 남은 영업일의 계수 합을 곱한다.
+//   연차수당(매월 15일 추가 반영)은 월 급여의 3% — 평균에서는 빼고, 이번 달 15일이 낀 급여가 아직 없을 때만 한 번 더한다.
 function addMateRecent(mateNow, rows, ym) {
   const dayNo = d => Date.parse(d + 'T00:00:00Z') / 864e5;
-  const by = {};
-  for (const r of rows) {
-    const opened = estOpenYm(r.store_code);
-    if (opened && ym > opened && r.period_end.slice(0, 7) <= opened) continue;
-    const list = by[r.store_code] = by[r.store_code] || {};
-    const p = list[r.period_start + r.period_end] = list[r.period_start + r.period_end] || {
-      s: dayNo(r.period_start), e: dayNo(r.period_end), end: r.period_end, pay: 0,
-      has15: +r.period_start.slice(8) <= 15 && +r.period_end.slice(8) >= 15 };
-    p.pay += +r.mate_pay || 0;
-  }
-  const len = p => p.e - p.s + 1, from = dayNo(shiftYm(ym, -3) + '-01');
-  let extra = 0, daily = 0;
-  for (const [code, list] of Object.entries(by)) {
-    const all = Object.values(list), cover = (mateNow[code] || {}).cover || ym + '-31';
-    for (const p of all) {
-      if (!p.has15 || p.s < from || p.end > cover) continue;
-      const nb = all.filter(q => q.e === p.s - 1 || q.s === p.e + 1);
-      if (!nb.length) continue;
-      const avg = nb.reduce((t, q) => t + q.pay, 0) / nb.reduce((t, q) => t + len(q), 0);
-      extra += p.pay - avg * len(p); daily += avg;
-    }
-  }
-  const k = daily > 0 ? Math.max(0, extra / daily) : 0;
   for (const [code, m] of Object.entries(mateNow)) {
-    const end = dayNo(m.cover), win = Object.values(by[code] || {}).filter(p => p.e <= end && p.e > end - 14);
-    m.d14 = win.reduce((t, p) => t + len(p), 0);
-    const pay = win.reduce((t, p) => t + p.pay, 0), days = m.d14 + k * win.filter(p => p.has15).length;
-    m.p14 = m.d14 ? pay / days * m.d14 : 0;                 // 평균 구간에 15일이 있으면 주휴수당 몫을 뺀 급여
-    m.leaveAdd = m.d14 && m.cover < ym + '-15' ? k * pay / days : 0;
+    const opened = estOpenYm(code), end = dayNo(m.cover), win = {};
+    for (const r of rows) {
+      if (r.store_code !== code || dayNo(r.period_end) > end || dayNo(r.period_end) <= end - 14) continue;
+      if (opened && ym > opened && r.period_end.slice(0, 7) <= opened) continue;
+      const p = win[r.period_start + r.period_end] = win[r.period_start + r.period_end] || { a: r.period_start, b: r.period_end, pay: 0 };
+      p.pay += +r.mate_pay || 0;
+    }
+    m.win = Object.values(win);
+    m.pay14 = m.win.reduce((t, p) => t + p.pay, 0);
+    m.dates14 = m.win.flatMap(p => { const out = []; for (let d = p.a; d <= p.b; d = lcAddDay(d, 1)) out.push(d); return out; });
+    m.ym = ym;
   }
 }
 function matePay(code, net, mr, D) {
   const m = D.mateNow[code]; if (!m || !m.mtd) return { v: net * mr.v, how: 'prior' };
-  const st = D.run.daily.stores[code]; let rem = 0, remD = 0;
-  if (st && st.daily) for (const d of Object.keys(st.daily)) if (d > m.cover) { rem += st.daily[d]; if (+st.daily[d] > 0) remD++; }
+  const st = D.run.daily.stores[code]; let rem = 0, remCoef = 0, monthCoef = 0;
+  if (st && st.daily) for (const d of Object.keys(st.daily)) {
+    if (+st.daily[d] > 0) monthCoef += lcMateDayCoef(d);
+    if (d > m.cover) { rem += st.daily[d]; if (+st.daily[d] > 0) remCoef += lcMateDayCoef(d); }
+  }
   rem /= 1.1;
-  if (m.d14 >= 7 && m.p14 > 0 && st && st.daily) {
-    const leaveAdd = remD > 0 ? m.leaveAdd : 0;
-    return { v: m.mtd + remD * m.p14 / m.d14 + leaveAdd, how: 'mtd', mtd: m.mtd, rem, remD, perDay: m.p14 / m.d14, leaveAdd };
+  if (st && st.daily && m.dates14.length >= 7 && m.pay14 > 0) {
+    const winCoef = m.dates14.filter(d => !(d in st.daily) || +st.daily[d] > 0).reduce((t, d) => t + lcMateDayCoef(d), 0);
+    const k = LC.MATE_LEAVE_PCT * monthCoef, has15 = m.dates14.some(d => d.slice(8) === '15');
+    const unit = m.pay14 / (winCoef + (has15 ? k : 0));   // 평일 하루치 (연차수당 몫 제외)
+    const leaveAdd = remCoef > 0 && m.cover < m.ym + '-15' ? k * unit : 0;
+    return { v: m.mtd + unit * remCoef + leaveAdd, how: 'mtd', mtd: m.mtd, rem, remCoef, perDay: unit, leaveAdd };
   }
   const ytd = m.salesNet > 0 ? m.mtd / m.salesNet : mr.v, w = Math.min(1, m.days / 14), rate = w * ytd + (1 - w) * mr.v;
   return { v: m.mtd + rem * rate, how: 'mtd', mtd: m.mtd, rem, rate, w };
@@ -1082,7 +1067,7 @@ function renderNotes(C) {
   li.push(`<b>식재료원가</b> = ${D.costYm ? `${+D.costYm.slice(5)}월 누적 원가율(${D.costSpan ? D.costSpan.from.slice(5).replace('-', '/') + '~' + D.costSpan.to.slice(5).replace('-', '/') : ''}, 매장별 실적)` : '원가율 없음'} × 예상 매출액. <b>의제매입세액 공제</b> = 매출액의 −${(FOOD_TAX_PCT * 100).toFixed(1)}% (원본 손익표 기준 가정).`);
   li.push(`<b>급여_직원</b> = ${D.rYm ? `${+D.rYm.slice(5)}월 맨파워` : '8월 실측 구성'} × 직급 단가(+직책수당) + 연차수당(1인 ${(LC.LEAVE_PER_FT / 10000).toFixed(0)}만원)${noStaff.length ? ` · 맨파워 현황에 없는 매장은 정직원 0명: ${noStaff.join(', ')}` : ''}. <b>퇴직급여</b> = 정직원 1인 ${(LC.RETIRE_PER_FT / 10000).toFixed(0)}만원. 폐점 달은 영업 일수 비율로 줄이고, 신규 오픈 달은 정직원 한 달치를 잡습니다(오픈 전부터 근무).`);
   const mt = STORES.filter(c => C.metas[c].mate && C.metas[c].mate.how === 'mtd').length;
-  li.push(`<b>급여_아르바이트</b> = 급여대장으로 확정된 누적 메이트 급여 + 최근 2주 하루 평균 급여 × 남은 영업일수 + 주휴수당(매월 15일 반영분 — 하루 평균에서는 빼고, 이번 달 15일이 낀 급여가 아직 없을 때만 최근 3개월 브랜드 평균 크기를 매장 급여 규모에 비례해 한 번 더함). 이번 달 급여대장이 있는 매장 ${mt}곳은 이 방식, 없는 매장은 ${+D.base.slice(5)}월 메이트 급여율 × 예상 순매출. 공휴일·성수기에 인력을 더 쓰는 것은 반영하지 않으니 필요하면 수정 칸에서 고쳐 주세요.`);
+  li.push(`<b>급여_아르바이트</b> = 급여대장으로 확정된 누적 메이트 급여 + 남은 날의 요일별 예상(최근 2주 급여 ÷ 요일 계수 합 × 남은 날 계수 합 · 월~목 1, 금 ${MATE_DOW_COEF[4]}, 토 ${MATE_DOW_COEF[5]}, 일 ${MATE_DOW_COEF[6]}(주휴수당 포함), 공휴일 ${MATE_HOL_COEF}) + 연차수당(월 급여의 ${LC.MATE_LEAVE_PCT * 100}%, 15일 급여가 아직 없을 때만 더함). 이번 달 급여대장이 있는 매장 ${mt}곳은 이 방식, 없는 매장은 ${+D.base.slice(5)}월 메이트 급여율 × 예상 순매출. 성탄 전야·연말 같은 대목일의 증원은 반영하지 않으니 필요하면 수정 칸에서 고쳐 주세요.`);
   if (D.est) {
     const E = D.est, mm = ym => `${ym.slice(2, 4)}년${+ym.slice(5)}월`;
     li.push(`<b>제조경비·판관비</b>는 전표 기준 직전 3개월(${E.base.map(mm).join('·')})로 추정합니다 — 복리후생·세금과공과: 급여 연동(직전 3개월 계정합 ÷ 급여합 × 예상 급여) · 소모품비: 매장별 '소모품비_매장집기' 최근 6개월 평균(그 외 소모품은 견본비(부자재)로 대체) · 감가상각·그 밖의 고정 계정: 직전 3개월 평균 × 영업일 비율 · 수도광열비: 직전 3개월 합계 평균(이력 없는 매장은 면적 × 단위면적당 평균) × 전년 계절 비율${E.seas && E.seas.n >= 3 ? ` ${E.seas.s.toFixed(2)}(${mm(E.seas.ly)}÷${E.seas.lyb.map(x => +x.slice(5)).join('·')}월 평균, 계속 영업한 ${E.seas.n}개 매장 — 여름 냉방분이 가을·겨울로 이어지지 않게)` : '(전년 전표가 부족해 보정 없음)'} · 운반비: 직전 3개월 비율 × 예상 순매출 · 기타제조경비(⑩): 기준표 합계(통신비·소각·청소·방역·리스·대행·유지보수) · 지급임차료: 임대을은 임차료율 × 순매출, 임대갑은 고정 · 광고선전비: 매장마다 5만원(추가분은 특이비용으로 입력) · 성과상여는 0 · 견본비는 두 줄 — 견본비(부자재): 부자재 사용량 비율(아래) / 견본비(사입): 매장별 '견본비_원부재료_국내' 최근 6개월 평균.`);

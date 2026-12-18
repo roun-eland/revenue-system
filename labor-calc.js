@@ -14,11 +14,18 @@ const LC = {
   HQ_MONTHLY: 65000000,      // 본부 인건비 안분(본부 스태프·퇴직충당금 등) 월 합계 (2026-10-19 사용자 지정)
   WARN_RATIO_MIN: 0.8,       // 급여대장 시간 ÷ 출퇴근 기록 시간이 이 범위를 벗어나면 "확인 필요"로만 표시(계산은 그대로)
   WARN_RATIO_MAX: 1.2,
-  MATE_LEAVE_DAYS: 0.78       // 메이트 주휴수당 크기 = 평소 하루 급여의 0.78일 치 (26년 9~11월 브랜드 급여대장: 15일 낀 급여 − 앞뒤 급여, 매달 약 1,100만원)
+  MATE_LEAVE_PCT: 0.03        // 메이트 연차수당(매월 15일에 추가 반영) = 월 메이트 급여의 3% (2026-12-18 사용자 지정. 9~12월 15일 추가분 723·1,824·1,232·815만원)
 };
-// 메이트 주휴수당은 급여대장에서 15일이 낀 구간에 한꺼번에 들어온다 → 인건비율에는 날짜만큼만 반영한다 (2026-12-18 사용자 지정).
-//   periods = 반영하는 급여대장 구간, dim = 그 달 일수, days = 주휴수당을 쌓을 일수(누적 기준일 또는 구간 일수)
-//   regular = 주휴수당을 뺀 근무분 급여, accrued = 월 주휴수당 × days/dim. 월말(days = dim)에는 regular + accrued = 실제 급여.
+// 메이트 급여의 요일 계수(월~목 = 1) — 26년 9~12월 일별 메이트 인건비에서 15일·공휴일을 빼고 구한 값. 일요일에는 주휴수당이 함께 들어온다.
+//   평일·토요일 공휴일은 2.6 (9/24·10/5·10/9 평균). 일별 자료는 저장하지 않고 계수만 쓴다 — 자료가 새로 쌓이면 다시 구해 바꾼다.
+const MATE_DOW_COEF = [0.98, 0.99, 1.01, 1.02, 1.14, 1.56, 2.50], MATE_HOL_COEF = 2.6;
+function lcMateDayCoef(iso) {
+  const w = (new Date(iso + 'T00:00:00').getDay() + 6) % 7;
+  return w < 6 && typeof OT_HOLIDAYS !== 'undefined' && OT_HOLIDAYS.has(iso) ? MATE_HOL_COEF : MATE_DOW_COEF[w];
+}
+// 메이트 연차수당은 급여대장에서 15일이 낀 구간에 한꺼번에 들어온다 → 인건비율에는 날짜만큼만 반영한다 (2026-12-18 사용자 지정).
+//   periods = 반영하는 급여대장 구간, dim = 그 달 일수, days = 연차수당을 쌓을 일수(누적 기준일 또는 구간 일수)
+//   regular = 연차수당을 뺀 근무분 급여, accrued = 월 연차수당 × days/dim. 월말(days = dim)에는 regular + accrued = 실제 급여.
 function lcMateLeave(periods, dim, days) {
   let pay = 0, len = 0, has15 = false;
   for (const p of periods) {
@@ -26,7 +33,8 @@ function lcMateLeave(periods, dim, days) {
     for (let d = p.period_start; d <= p.period_end; d = lcAddDay(d, 1)) { len++; if (+d.slice(8) === 15) has15 = true; }
   }
   if (!len) return { regular: pay, accrued: 0 };
-  const leave = LC.MATE_LEAVE_DAYS * pay / (len + (has15 ? LC.MATE_LEAVE_DAYS : 0));
+  const k = LC.MATE_LEAVE_PCT * dim;   // 연차수당을 '평소 며칠 치 급여'로 환산 (월 급여의 3% = 30일 달이면 0.9일 치)
+  const leave = k * pay / (len + (has15 ? k : 0));
   return { regular: pay - (has15 ? leave : 0), accrued: leave * days / dim };
 }
 
@@ -73,7 +81,7 @@ function lcStoreCost({ dim, eff, staff, dayRows, attByDate, periods, dataThrough
     est += (+x.mate_mh || 0) * eff; estDays++;             // 급여대장 구간 사이의 빈 날짜(또는 급여대장 없음)는 추정
   }
   const frac = +cutIso.slice(8) / dim;
-  const lv = lcMateLeave(used, dim, +cutIso.slice(8)), payActual = lv.regular, leave = lv.accrued;   // 주휴수당은 날짜만큼만
+  const lv = lcMateLeave(used, dim, +cutIso.slice(8)), payActual = lv.regular, leave = lv.accrued;   // 연차수당은 날짜만큼만
   const shift = lcSeniorMonthly(staff) * frac;                // 선임점장 급여 중 본부로 이관되는 금액(이 기간)
   const fixed = (staff.fullpay + staff.nfull * LC.LEAVE_PER_FT + staff.nfull * LC.RETIRE_PER_FT) * frac - shift;
   return { mate: payActual + leave + est, payActual, leave, est, actDays, estDays, bad, fixed, shift, labor: payActual + leave + est + fixed, frac, cutIso, ratioSales, hasPay };
