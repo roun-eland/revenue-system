@@ -23,6 +23,11 @@ const EST_PAYLINK = new Set(['cogs.4.1', 'cogs.4.8']);
 const EST_FIX_ITEMS = ['통신비', '소각', '청소', '방역', '리스', '대행', '유지보수'];
 // 로운샤브 프리미엄 매장 — 이력이 없는 신규점(동부산·수지)의 대체값은 전체 평균이 아니라 이 매장들의 평균을 쓴다 (사용자 지시 2026-11-03)
 const EST_PREMIUM = new Set(['RU042', 'RU043', 'RU044', 'RU045', 'RU046', 'RU047']);
+// 신규 오픈 매장 규칙 (2026-12-18 사용자 확정): 오픈 달 전표는 일회성 비용·며칠치 매출이라 다음 달 추정에 쓰지 않는다
+//   2번째 달 = 프리미엄(아니면 전체) 매장 평균 · 3번째 달 = 2번째 달 실적 · 4번째 달부터 = 오픈 달을 뺀 자기 실적 평균
+//   예외: 감가상각비·지급임차료는 오픈 달부터 같은 금액·계약이라 자기 실적을 그대로 쓴다. 매장 평균에는 오픈 달·2번째 달을 넣지 않는다.
+const estOpenYm = code => (typeof OT_NEW_OPEN_DATES !== 'undefined' && OT_NEW_OPEN_DATES[code] ? OT_NEW_OPEN_DATES[code].slice(0, 7) : '');
+const estKeepOwn = lf => lf.startsWith('cogs.4.7') || lf === 'sga.12.1';
 const estMean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
 const estMedian = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
@@ -92,7 +97,9 @@ async function loadEst(ym) {
       let sumA = 0, n = 0, sumS = 0, sumP = 0, sumAP = 0, area = 0;
       for (const [sc, a] of Object.entries(amt)) {
         if (!pick(sc)) continue;
+        const o = estOpenYm(sc);
         for (const m of mons) {
+          if (o && m <= shiftYm(o, 1) && !estKeepOwn(lf)) continue;
           const s = (sales[sc] || {})[m] || 0; if (s <= 0) continue;
           const v = (a[lf] || {})[m] || 0, p = ((a['pay_ft'] || {})[m] || 0) + ((a['pay_pt'] || {})[m] || 0);
           sumA += v; n++; sumS += s; if (p > 0) { sumP += p; sumAP += v; }
@@ -114,11 +121,12 @@ async function loadEst(ym) {
 function estStore(code, c) {
   const E = S.D && S.D.est; if (!E) return { leaf: {}, pool: false };
   const A = E.amt[code] || {}, sal = E.sales[code] || {}, inf = E.info[code] || {};
-  const hist = E.base.filter(m => (sal[m] || 0) > 0);
-  const own = hist.length > 0, prem = EST_PREMIUM.has(code) && Object.keys(E.poolP).length > 0;
+  const opened = estOpenYm(code);
+  const histAll = E.base.filter(m => (sal[m] || 0) > 0), hist = histAll.filter(m => m > opened);   // 오픈 달 제외
+  const own = hist.length > 0, ownAll = histAll.length > 0, prem = EST_PREMIUM.has(code) && Object.keys(E.poolP).length > 0;
   const P = lf => (prem && E.poolP[lf]) || E.pool[lf] || { avg: 0, ratio: 0, payRatio: 0, perM2: 0 };   // 프리미엄 매장은 프리미엄 평균
   const val = (lf, m) => (A[lf] || {})[m] || 0;
-  const hist6 = E.base6.filter(m => (sal[m] || 0) > 0), own6 = hist6.length > 0;
+  const hist6 = E.base6.filter(m => (sal[m] || 0) > 0 && m > opened), own6 = hist6.length > 0;
   const avg6 = lf => own6 ? estMean(hist6.map(m => val(lf, m))) : ((prem && E.poolP6[lf]) || E.pool6[lf] || { avg: 0 }).avg;   // 매장별 최근 6개월 평균 금액 (이력 없으면 프리미엄/전체 평균)
   const avg = lf => own ? estMean(hist.map(m => val(lf, m))) : P(lf).avg;
   const ratio = lf => { if (!own) return P(lf).ratio; const s = hist.reduce((t, m) => t + sal[m], 0); return s ? hist.reduce((t, m) => t + val(lf, m), 0) / s : 0; };
@@ -128,6 +136,9 @@ function estStore(code, c) {
     const p = pm.reduce((t, m) => t + val('pay_ft', m) + val('pay_pt', m), 0);
     return p ? pm.reduce((t, m) => t + val(lf, m), 0) / p : 0;
   };
+  // 감가상각·임차료는 오픈 달도 포함한 자기 실적
+  const avgKeep = lf => ownAll ? estMean(histAll.map(m => val(lf, m))) : P(lf).avg;
+  const ratioKeep = lf => { if (!ownAll) return P(lf).ratio; const s = histAll.reduce((t, m) => t + sal[m], 0); return s ? histAll.reduce((t, m) => t + val(lf, m), 0) / s : 0; };
   const lfs = new Set(Object.keys(E.pool)); for (const lf of Object.keys(A)) lfs.add(lf);
   const out = {};
   for (const lf of lfs) {
@@ -136,10 +147,11 @@ function estStore(code, c) {
     if (EST_ZERO.has(lf)) v = 0;
     else if (lf === 'cogs.4.5') v = (own ? avg(lf) * c.cf : (inf.area ? inf.area * P(lf).perM2 * c.cf : avg(lf) * c.cf)) * (E.seas ? E.seas.s : 1);   // 수도광열비 — 이력 없는 신규점은 면적 × 단위면적당 평균, 전부 × 전년 계절 비율(냉방 많은 여름 평균을 가을·겨울로 그대로 잇지 않는다)
     else if (lf === 'cogs.4.9') v = 0;                                                                                     // ⑨ 지급수수료(제조) — 기준표 항목은 ⑩ 기타제조경비로 넣는다
-    else if (lf === 'sga.12.1') v = inf.contract === '임대을' && inf.rate != null ? inf.rate / 100 * c.net : inf.contract === '임대갑' ? avg(lf) * c.cf : ratio(lf) * c.net;
+    else if (lf === 'sga.12.1') v = inf.contract === '임대을' && inf.rate != null ? inf.rate / 100 * c.net : inf.contract === '임대갑' ? avgKeep(lf) * c.cf : ratioKeep(lf) * c.net;
     else if (lf === 'cogs.4.6') v = ratio(lf) * c.net;
     else if (EST_AVG6.has(lf)) v = avg6(lf) * c.cf;
     else if (EST_PAYLINK.has(lf)) v = payRatio(lf) * c.pay;
+    else if (estKeepOwn(lf)) v = avgKeep(lf) * c.cf;
     else v = avg(lf) * c.cf;
     if (v) out[lf] = v;
   }
