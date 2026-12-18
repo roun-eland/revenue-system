@@ -224,6 +224,7 @@ async function loadData(ym) {
   const mateNow = {};
   for (const r of perCur.data || []) { const m = mateNow[r.store_code] = mateNow[r.store_code] || { mtd: 0, cover: '', salesNet: 0, days: 0 }; m.mtd += +r.mate_pay || 0; if (r.period_end > m.cover) m.cover = r.period_end; }
   for (const m of Object.values(mateNow)) m.days = +m.cover.slice(8);
+  addMateRecent(mateNow, [...(per.data || []), ...(perCur.data || [])], ym);
   for (const r of salesCur.data || []) { const m = mateNow[r.store_code]; if (m && r.sales_date <= m.cover) m.salesNet += (+r.total || 0) / 1.1; }
   const premAvg = m => { const v = [...EST_PREMIUM].filter(c => m[c] != null).map(c => m[c]); return v.length ? v.reduce((t, x) => t + x, 0) / v.length : null; };   // 이력 있는 프리미엄 매장의 단순 평균
   return { run, actualTo, ym, costYm, costRate, costSpan, brandCostRate, rYm, staff, base, mateRate, brandMateRate, premCost: premAvg(costRate), premMate: premAvg(mateRate), mateNow, est, subYm, subSpan, subRate, brandSubRate, premSub: premAvg(subRate) };
@@ -270,14 +271,29 @@ function ftFrac(code, ym) {
   return cf <= first ? 0 : cf > last ? 1 : (+cf.slice(8) - 1) / dim;
 }
 
-// 급여_아르바이트 = 급여대장 누적 메이트 급여 + 남은 기간 예상 순매출 × 반영 비율
-//   반영 비율 = 누적 비율(누적 메이트 급여 ÷ 누적 순매출)과 직전 달 비율을 경과 일수/14 로 섞는다 (월 초 몇 일치만 있을 때 직전 달 비율에 가깝다)
-//   이번 달 급여대장이 없는 매장은 직전 달 비율 × 예상 순매출
+// 급여_아르바이트 = 급여대장 누적 메이트 급여 + 최근 2주 하루 평균 급여 × 남은 영업일수 (2026-12-18)
+//   메이트 급여는 스케줄로 정해져 매출만큼 바로 움직이지 않아, 남은 매출 × 비율보다 최근 일평균이 정확했다(11월 백테스트). 4주 대신 2주는 사용자 선택(최근 흐름 우선).
+//   최근 2주 급여대장이 7일 미만이면 예전 방식(남은 매출 × 누적·직전 달 비율), 이번 달 급여대장이 없으면 직전 달 비율 × 예상 순매출.
+//   신규 오픈 매장의 오픈 달 급여(오픈 전 교육·오픈 인력)는 다음 달부터 평균에 넣지 않는다. 공휴일·성수기 보정은 없다.
+function addMateRecent(mateNow, rows, ym) {
+  const dayNo = d => Date.parse(d + 'T00:00:00Z') / 864e5;
+  for (const [code, m] of Object.entries(mateNow)) {
+    const opened = estOpenYm(code), end = dayNo(m.cover), days = {};
+    let pay = 0;
+    for (const r of rows) {
+      if (r.store_code !== code || dayNo(r.period_end) > end || dayNo(r.period_end) <= end - 14) continue;
+      if (opened && ym > opened && r.period_end.slice(0, 7) <= opened) continue;
+      pay += +r.mate_pay || 0; days[r.period_start + r.period_end] = dayNo(r.period_end) - dayNo(r.period_start) + 1;
+    }
+    m.d14 = Object.values(days).reduce((t, v) => t + v, 0); m.p14 = pay;
+  }
+}
 function matePay(code, net, mr, D) {
   const m = D.mateNow[code]; if (!m || !m.mtd) return { v: net * mr.v, how: 'prior' };
-  const st = D.run.daily.stores[code]; let rem = 0;
-  if (st && st.daily) for (const d of Object.keys(st.daily)) if (d > m.cover) rem += st.daily[d];
+  const st = D.run.daily.stores[code]; let rem = 0, remD = 0;
+  if (st && st.daily) for (const d of Object.keys(st.daily)) if (d > m.cover) { rem += st.daily[d]; if (+st.daily[d] > 0) remD++; }
   rem /= 1.1;
+  if (m.d14 >= 7 && m.p14 > 0 && st && st.daily) return { v: m.mtd + remD * m.p14 / m.d14, how: 'mtd', mtd: m.mtd, rem, remD, perDay: m.p14 / m.d14 };
   const ytd = m.salesNet > 0 ? m.mtd / m.salesNet : mr.v, w = Math.min(1, m.days / 14), rate = w * ytd + (1 - w) * mr.v;
   return { v: m.mtd + rem * rate, how: 'mtd', mtd: m.mtd, rem, rate, w };
 }
@@ -1036,7 +1052,7 @@ function renderNotes(C) {
   li.push(`<b>식재료원가</b> = ${D.costYm ? `${+D.costYm.slice(5)}월 누적 원가율(${D.costSpan ? D.costSpan.from.slice(5).replace('-', '/') + '~' + D.costSpan.to.slice(5).replace('-', '/') : ''}, 매장별 실적)` : '원가율 없음'} × 예상 매출액. <b>의제매입세액 공제</b> = 매출액의 −${(FOOD_TAX_PCT * 100).toFixed(1)}% (원본 손익표 기준 가정).`);
   li.push(`<b>급여_직원</b> = ${D.rYm ? `${+D.rYm.slice(5)}월 맨파워` : '8월 실측 구성'} × 직급 단가(+직책수당) + 연차수당(1인 ${(LC.LEAVE_PER_FT / 10000).toFixed(0)}만원)${noStaff.length ? ` · 맨파워 현황에 없는 매장은 정직원 0명: ${noStaff.join(', ')}` : ''}. <b>퇴직급여</b> = 정직원 1인 ${(LC.RETIRE_PER_FT / 10000).toFixed(0)}만원. 폐점 달은 영업 일수 비율로 줄이고, 신규 오픈 달은 정직원 한 달치를 잡습니다(오픈 전부터 근무).`);
   const mt = STORES.filter(c => C.metas[c].mate && C.metas[c].mate.how === 'mtd').length;
-  li.push(`<b>급여_아르바이트</b> = 급여대장으로 확정된 누적 메이트 급여 + 남은 기간 예상 순매출 × 반영 비율(누적 비율과 ${+D.base.slice(5)}월 비율을 경과 일수/14로 섞음). 이번 달 급여대장이 있는 매장 ${mt}곳은 이 방식, 없는 매장은 ${+D.base.slice(5)}월 메이트 급여율 × 예상 순매출.`);
+  li.push(`<b>급여_아르바이트</b> = 급여대장으로 확정된 누적 메이트 급여 + 최근 2주 하루 평균 급여 × 남은 영업일수. 이번 달 급여대장이 있는 매장 ${mt}곳은 이 방식, 없는 매장은 ${+D.base.slice(5)}월 메이트 급여율 × 예상 순매출. 공휴일·성수기에 인력을 더 쓰는 것은 반영하지 않으니 필요하면 수정 칸에서 고쳐 주세요.`);
   if (D.est) {
     const E = D.est, mm = ym => `${ym.slice(2, 4)}년${+ym.slice(5)}월`;
     li.push(`<b>제조경비·판관비</b>는 전표 기준 직전 3개월(${E.base.map(mm).join('·')})로 추정합니다 — 복리후생·세금과공과: 급여 연동(직전 3개월 계정합 ÷ 급여합 × 예상 급여) · 소모품비: 매장별 '소모품비_매장집기' 최근 6개월 평균(그 외 소모품은 견본비(부자재)로 대체) · 감가상각·그 밖의 고정 계정: 직전 3개월 평균 × 영업일 비율 · 수도광열비: 직전 3개월 합계 평균(이력 없는 매장은 면적 × 단위면적당 평균) × 전년 계절 비율${E.seas && E.seas.n >= 3 ? ` ${E.seas.s.toFixed(2)}(${mm(E.seas.ly)}÷${E.seas.lyb.map(x => +x.slice(5)).join('·')}월 평균, 계속 영업한 ${E.seas.n}개 매장 — 여름 냉방분이 가을·겨울로 이어지지 않게)` : '(전년 전표가 부족해 보정 없음)'} · 운반비: 직전 3개월 비율 × 예상 순매출 · 기타제조경비(⑩): 기준표 합계(통신비·소각·청소·방역·리스·대행·유지보수) · 지급임차료: 임대을은 임차료율 × 순매출, 임대갑은 고정 · 광고선전비: 매장마다 5만원(추가분은 특이비용으로 입력) · 성과상여는 0 · 견본비는 두 줄 — 견본비(부자재): 부자재 사용량 비율(아래) / 견본비(사입): 매장별 '견본비_원부재료_국내' 최근 6개월 평균.`);
