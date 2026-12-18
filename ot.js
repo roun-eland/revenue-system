@@ -159,26 +159,26 @@ async function enterApp(user) {
   currentUser = user;
   $('loginView').hidden = true; // appView는 첫 데이터가 준비된 뒤에 보여 준다(그 전엔 로딩 표시) — 아래 showView 직전
   $('whoEmail').textContent = user.email;
-  // profiles가 있으면 role 반영 (없으면 planner로 동작 — M1은 기획자 계정만)
-  try {
-    const { data } = await sb.from('ot_profiles').select('role,store_code').eq('user_id', user.id).maybeSingle();
-    if (data && data.role) currentRole = data.role;
-  } catch (e) { /* 테이블 미생성 시 무시 */ }
+  // 역할 확인을 기다리지 않고 모든 기준 데이터를 동시에 받는다 (2026-12-18 속도 개선). 직급 단가는 RLS가 비-planner에게 빈 결과를 주므로 함께 요청하고 planner일 때만 반영한다.
+  const profileP = (async () => { try { return (await sb.from('ot_profiles').select('role,store_code').eq('user_id', user.id).maybeSingle()).data; } catch (e) { return null; /* 테이블 미생성 시 무시 */ } })();
+  const gradesP = (async () => { try { return (await sb.from('ot_grades').select('grade,std_monthly_cost,allowance')).data; } catch (e) { return null; /* 실패 시 평균 단가 폴백 */ } })();
+  if (window.ocLoad) ocLoad().catch(() => {}); // 시간대별 근태·매출(대시보드 제안 열·매장 피드백용)을 미리 받아 둔다
+  if ((new URLSearchParams(location.search).get('v') || 'dash') === 'dash') { // 대시보드로 열릴 때는 이번 달 실적도 함께 받아 둔다(어제가 속한 달 — 틀리면 그냥 버려진다)
+    const yd = new Date(Date.now() - 86400000), g = yd.getFullYear() + '-' + String(yd.getMonth() + 1).padStart(2, '0');
+    const p = dashQueries(g); p.catch(() => {}); dashPre = { ym: g, p };
+  }
+  const loadersP = Promise.all([loadRoster(), loadStandardPlans().then(() => loadStdBaselines()), loadStoreAdjust(), loadFtPay(), loadActualCoverage(), loadSfRuns()]).catch(() => { /* 일부 실패해도 화면은 연다 */ });
+  const profile = await profileP;
+  if (profile && profile.role) currentRole = profile.role; // 없으면 planner로 동작 — M1은 기획자 계정만
   const isPlanner = currentRole === 'planner';
   $('roleChip').textContent = isPlanner ? '기획자' : '매장 관리자';
-  // 직급 단가(planner만, RLS가 비-planner 조회 차단)와 각종 기준 데이터를 한꺼번에 받는다 (서버 왕복 1회분 시간으로 끝남, 2026-12-18 속도 개선)
   otIsPlanner = isPlanner;
-  const gradesP = !isPlanner ? Promise.resolve() : (async () => {
-    try {
-      const { data } = await sb.from('ot_grades').select('grade,std_monthly_cost,allowance');
-      if (data && data.length) {
-        gradeCost = {}; gradeAllow = {};
-        for (const g of data) { gradeCost[g.grade] = g.std_monthly_cost; gradeAllow[g.grade] = g.allowance || 0; }
-      }
-    } catch (e) { /* 실패 시 평균 단가 폴백 */ }
-  })();
-  if (window.ocLoad) ocLoad().catch(() => {}); // 시간대별 근태·매출(대시보드 제안 열·매장 피드백용)을 미리 받아 둔다 — 아래 기준 데이터와 동시에
-  try { await Promise.all([gradesP, loadRoster(), loadStandardPlans().then(() => loadStdBaselines()), loadStoreAdjust(), loadFtPay(), loadActualCoverage(), loadSfRuns()]); } catch (e) { /* 일부 실패해도 화면은 연다 */ }
+  const grades = await gradesP;
+  if (isPlanner && grades && grades.length) {
+    gradeCost = {}; gradeAllow = {};
+    for (const g of grades) { gradeCost[g.grade] = g.std_monthly_cost; gradeAllow[g.grade] = g.allowance || 0; }
+  }
+  await loadersP;
   // 실적 입력은 planner 전용 (기준정보는 그 화면 아래에 함께 표시), 전사 대시보드는 모두 공개
   document.querySelector('#otNav button[data-view="actual"]').hidden = !isPlanner;
   // 처음 연 화면만 그린다 — 대시보드·기준정보·계획 시뮬레이션은 showView가 처음 열릴 때 그린다
@@ -570,15 +570,21 @@ function otMtdRows(ym, salesRows, laborRows, periodRows) {
 // 옛날 결과로 덮어쓸 수 있다(경쟁 상태) — renderDash가 매 호출마다 올리는 dashReqId로 막는다.
 let dashReqId = 0;
 let dashChartData = null; // 산점도(ot-charts.js)에 넘길 {rows, label} — 표와 같은 행
-async function renderDashMTD(ym, myReq) {
-  $('dashTable').innerHTML = '<p class="dnote" style="padding:8px 0">누적 실적 집계 중…</p>';
+// 누적 대시보드가 쓰는 3개 쿼리. 시작할 때 미리 요청해 두면(dashPre) 화면을 그릴 때 다시 받지 않는다.
+let dashPre = null;
+function dashQueries(ym) {
   const [y, m] = ym.split('-').map(Number);
   const start = `${ym}-01`, endEx = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
-  const [sr, lr, pr] = await Promise.all([
+  return Promise.all([
     sb.from('ot_sales_daily').select('store_code,sales_date,total,is_closed').gte('sales_date', start).lt('sales_date', endEx).limit(1000),
     sb.from('ot_labor_daily').select('store_code,work_date,mate_mh,ft_mh,mate_ot,ft_ot').gte('work_date', start).lt('work_date', endEx).limit(1000),
     sb.from('ot_labor_periods').select('store_code,period_start,period_end,mate_pay,mate_mh').gte('period_start', start).lt('period_start', endEx).limit(1000)
   ]);
+}
+async function renderDashMTD(ym, myReq) {
+  $('dashTable').innerHTML = '<p class="dnote" style="padding:8px 0">누적 실적 집계 중…</p>';
+  const pre = dashPre && dashPre.ym === ym ? dashPre.p : null; dashPre = null; // 미리 받은 값은 한 번만 쓴다(이후 새로고침은 다시 받는다)
+  const [sr, lr, pr] = await (pre || dashQueries(ym));
   if (myReq !== dashReqId) return; // 그 사이 더 최신 조회로 바뀜 — 이 결과는 버린다
   const rows = sortDashRows(otMtdRows(ym, sr.data || [], lr.data || [], pr.data || []));
   if (!rows.length) { $('dashTable').innerHTML = '<p class="dnote" style="padding:8px 0">이 달에 적재된 실적이 없습니다.</p>'; $('dashKpis').innerHTML = ''; return; }
