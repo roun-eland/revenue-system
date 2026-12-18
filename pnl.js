@@ -23,7 +23,7 @@ const sname = c => ((OT_DATA[c] && OT_DATA[c].name) || c).replace(/\s*\(신규\)
 const shiftYm = (ym, n) => { const [y, m] = ym.split('-').map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; };
 const lastDay = ym => { const [y, m] = ym.split('-').map(Number); return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; };
 
-const S = { sub: null, ym: null, tab: 'brand', mode: 'l1', scope: 'all', unit: 'mm', act: {}, acScope: 'sheet', gl: {}, glLeaves: new Set(), glHidden: new Set(), storeInfo: [], storeByCc: {}, pick: null, folded: new Set(), months: [], D: null, adj: [], fc: { amt: {}, plan: {} }, F: null, fb: null };
+const S = { sub: null, ym: null, tab: 'est', sub2: 'brand', mode: 'l1', scope: 'all', unit: 'mm', act: {}, acScope: 'sheet', gl: {}, glLeaves: new Set(), glHidden: new Set(), storeInfo: [], storeByCc: {}, pick: null, folded: new Set(), months: [], D: null, adj: [], fc: { amt: {}, plan: {} }, F: null, fb: null };
 
 // ---------- 시작 ----------
 async function init() {
@@ -44,6 +44,7 @@ async function init() {
     $('adjCard').hidden = true;
   }
   document.querySelectorAll('#plNav button').forEach(b => { b.onclick = () => showTab(b.dataset.view); });
+  document.querySelectorAll('#plSub button').forEach(b => { b.onclick = () => { S.sub2 = b.dataset.sub; showTab('est'); }; });
   document.querySelectorAll('#plMode button').forEach(b => { b.onclick = () => { S.mode = b.dataset.mode; renderAll(); }; });
   document.querySelectorAll('#plScope button').forEach(b => { b.onclick = () => { S.scope = b.dataset.scope; renderAll(); }; });
   $('plPick').onchange = () => { S.pick = $('plPick').value; renderAll(); };
@@ -61,26 +62,34 @@ async function init() {
   loadGlMeta().catch(e => setMsg('전표 매핑·매장정보를 불러오지 못했습니다: ' + (e.message || e), true));
   await loadMonths();
   loadActual().then(a => { S.act = a; renderAll(); }).catch(e => setMsg('월별 실적을 불러오지 못했습니다: ' + (e.message || e), true));
-  showTab(typeof navStart === 'function' ? navStart('brand') : 'brand');
+  // 예전 주소(?v=brand·store·fcst)는 새 '예상실적' 탭의 해당 구분으로 연다 (2026-12-18 메뉴 개편)
+  const oldV = new URLSearchParams(location.search).get('v');
+  if (oldV === 'fcst') S.sub2 = 'fcst';
+  showTab(['brand', 'store', 'fcst'].includes(oldV) ? 'est' : typeof navStart === 'function' ? navStart('est') : 'est');
 }
 $('logoutBtn').onclick = async () => { await sb.auth.signOut(); location.replace('../'); };
 
+// 메뉴 개편(2026-12-18): 예상실적(est) 안에 위 탭 '브랜드 예상'(브랜드 표 + 매장별 손익)과 '매장 예상'(점장님 예상)이 있다.
 function showTab(t) {
-  S.tab = ['store', 'fcst', 'actual', 'fb', 'submit', 'upload'].includes(t) ? t : 'brand';
-  if ((S.tab === 'upload' || S.tab === 'submit') && !S.planner) S.tab = 'brand';
+  S.tab = ['actual', 'fb', 'submit', 'upload'].includes(t) ? t : 'est';
+  if ((S.tab === 'upload' || S.tab === 'submit') && !S.planner) S.tab = 'est';
+  if (!S.sub2) S.sub2 = 'brand';
+  const est = S.tab === 'est', brand = est && S.sub2 === 'brand', fcst = est && S.sub2 === 'fcst';
   document.querySelectorAll('#plNav button').forEach(b => b.classList.toggle('on', b.dataset.view === S.tab));
-  $('view-brand').hidden = S.tab !== 'brand';
-  $('view-store').hidden = S.tab !== 'store';
-  $('view-fcst').hidden = S.tab !== 'fcst';
+  $('plSub').hidden = !est;
+  document.querySelectorAll('#plSub button').forEach(b => b.classList.toggle('on', b.dataset.sub === S.sub2));
+  $('view-brand').hidden = !brand;
+  $('view-store').hidden = !brand;
+  $('view-fcst').hidden = !fcst;
   $('view-fb').hidden = S.tab !== 'fb';
   $('view-submit').hidden = S.tab !== 'submit';
   $('view-actual').hidden = S.tab !== 'actual';
   $('view-upload').hidden = S.tab !== 'upload';
   $('acScopeWrap').hidden = S.tab !== 'actual';
-  $('plMode').hidden = S.tab === 'store' || S.tab === 'fcst' || S.tab === 'fb' || S.tab === 'upload' || S.tab === 'submit';   // 매장·매장예측 탭은 주요 계정 고정, 대신 전체 매장/매장 선택
-  $('plScope').hidden = S.tab !== 'store' && S.tab !== 'fcst' && S.tab !== 'fb';
-  $('plNotesCard').hidden = S.tab === 'upload' || S.tab === 'fcst' || S.tab === 'fb' || S.tab === 'submit';
-  $('adjCard').hidden = S.tab === 'upload' || S.tab === 'actual' || S.tab === 'fcst' || S.tab === 'fb' || S.tab === 'submit' || !S.planner;
+  $('plMode').hidden = !(brand || S.tab === 'actual');   // 매장 예상·피드백 등은 주요 계정 고정
+  $('plScope').hidden = !(est || S.tab === 'fb');
+  $('plNotesCard').hidden = !(brand || S.tab === 'actual');
+  $('adjCard').hidden = !brand || !S.planner;
   renderAll();
   if (S.tab === 'actual' && !S.actScrolled && $('actualTable').querySelector('table')) { const w = $('actualTable'); w.scrollLeft = w.scrollWidth; S.actScrolled = true; }   // 처음 열면 최근 월이 보이도록 오른쪽 끝으로
 }
@@ -400,7 +409,7 @@ const rowCls = a => `l${a.level}${a.children.length || a.calc ? ' sub' : ' lf'}$
 function renderAll() {
   document.querySelectorAll('#plMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
   document.querySelectorAll('#plScope button').forEach(b => b.classList.toggle('on', b.dataset.scope === S.scope));
-  $('plPickWrap').hidden = !((S.tab === 'store' || S.tab === 'fcst' || S.tab === 'fb') && S.scope === 'one');
+  $('plPickWrap').hidden = !((S.tab === 'est' || S.tab === 'fb') && S.scope === 'one');
   if (!S.D) return;
   const C = computeAll();
   otHideOptions($('adjScope'), c => c !== 'brand' && otHidden(c, S.ym, !!(C.store[c] && Math.round(C.store[c].sales))));
@@ -922,7 +931,7 @@ function renderNotes(C) {
   if (setSt.length) li.push(`<b>고정값 매장</b>: ${setSt.map(sname).join(', ')} — 사용자가 직접 추정한 폐점·오픈 비용(손익 전체)을 그대로 씁니다. 매출만 예측이고 비용 계정은 아래 "특이비용" 목록의 고정값 줄입니다(삭제하면 규칙 계산으로 돌아갑니다).`);
   const fixAcc = S.adj.filter(r => r.mode === 'fix');
   if (fixAcc.length) li.push(`<b>계정 고정값</b>: ${fixAcc.map(r => `${sname(r.scope)} ${PNL_BY[r.account_code] ? PNL_BY[r.account_code].label.replace(/^[①-⑮]\s*/, '') : r.account_code} ${Math.round(+r.amount / 10000).toLocaleString('ko-KR')}만원`).join(' · ')} — 규칙 계산 대신 입력값을 씁니다(특이비용 목록의 고정값 줄, 삭제하면 규칙으로 복귀).`);
-  li.push('매장 탭의 브랜드 안분비·법인 안분비 줄은 안분 합계를 매장 순매출 비율로 나눈 값입니다 (모든 매장이 매출 대비 같은 비율을 부담).');
+  li.push('매장별 손익 표의 브랜드 안분비·법인 안분비 줄은 안분 합계를 매장 순매출 비율로 나눈 값입니다 (모든 매장이 매출 대비 같은 비율을 부담).');
   li.push(D.subYm ? `<b>견본비</b> = ${+D.subYm.slice(5)}월 부자재 사용액 ÷ 해당 기간 실매출${D.subSpan ? `(${D.subSpan.from.slice(5).replace('-', '/')}~${D.subSpan.to.slice(5).replace('-', '/')})` : ''} 비율(매장별, 업로드에 없는 매장은 프리미엄 매장은 프리미엄 평균·그 밖은 전 매장 합산 ${D.brandSubRate != null ? (D.brandSubRate * 100).toFixed(2) + '%' : '-'}) × 예상 순매출. 안분비의 견본비는 0입니다.${Object.keys(D.subRate).length ? '' : ' <span style="color:var(--crit)">부자재 사용량은 있지만 같은 기간 매출을 찾지 못해 비율을 계산하지 못했습니다 — 견본비가 0으로 들어갑니다.</span>'}${D.subSpan && D.subSpan.to < D.ym + '-15' && D.subYm === D.ym ? ' 월 초 며칠치 비율이라 변동이 큽니다(주차가 쌓일수록 안정).' : ''}` : '<b>견본비</b>: 부자재 사용량(원가 > 데이터 > 업로드 "자재 사용량(부자재)")이 아직 없어 0입니다 — 올리면 (부자재 사용액 ÷ 해당 기간 실매출) 비율 × 예상 순매출로 채워집니다.');
   { const sn = STORES.filter(c => (D.staff[c].snrPay || 0) > 0 && ftFrac(c, D.ym) > 0).map(sname);
     li.push(`<b>선임점장 급여 50% 본부 안분</b>: 선임점장(${sn.join('·') || '없음'}) 급여(단가+직책수당)의 ${SNR_HQ_SHARE * 100}%는 매장 급여_직원에서 빼고, 합계 ${Math.round(snrHqTotal() / 1e6 * 10) / 10}백만원을 브랜드 안분비의 급여_직원으로 넣었습니다(매장 탭에서는 브랜드 안분비 줄에 매출 비례로 나뉨). 연차수당·퇴직급여는 그대로 매장에 둡니다.`); }

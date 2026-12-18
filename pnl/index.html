@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>로운 예상실적</title>
+<title>로운 실적</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="../nav.css?v=202610211230">
 <link rel="stylesheet" href="../pnl.css?v=202611091200">
 <style>#bootLoad{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:12px;background:#fff;color:#666;font:14px/1.4 "Malgun Gothic",sans-serif}#bootLoad i{width:20px;height:20px;border:3px solid #e3e3e3;border-top-color:#82dc28;border-radius:50%;animation:bootspin .8s linear infinite}@keyframes bootspin{to{transform:rotate(360deg)}}#appView:not([hidden]) ~ #bootLoad{display:none}</style>
+<style>#plSub{display:flex;gap:6px;margin:0 0 14px;flex-wrap:wrap}#plSub[hidden]{display:none}#plSub button{height:32px;padding:0 16px;border:1px solid var(--line);background:var(--surface);border-radius:16px;font-size:13px;cursor:pointer}#plSub button.on{background:#2f3030;color:#fff;border-color:#2f3030}</style>
 </head>
 <body>
 
@@ -27,23 +28,25 @@
     <a class="gnav-item" href="../voc/">고객</a>
   </div>
   <header class="ot-header">
-    <div class="ot-brand"><span class="mark">예상</span><span class="name">예상실적</span></div>
+    <div class="ot-brand"><span class="mark">실적</span><span class="name">실적</span></div>
     <div class="spacer"></div>
     <span class="who"><span id="whoEmail"></span> <span class="role-chip" id="roleChip">기획자</span></span>
     <button id="logoutBtn" class="btn btn-sm" type="button">로그아웃</button>
   </header>
 
   <nav class="ot-nav" id="plNav">
-    <button data-view="brand" class="on">브랜드</button>
-    <button data-view="store">매장</button>
-    <button data-view="fcst">매장예측</button>
-    <button data-view="actual">실적 추이</button>
+    <button data-view="est" class="on">예상실적</button>
+    <button data-view="actual">매장 아미스</button>
     <button data-view="fb">피드백</button>
     <button data-view="submit">실적 제출</button>
     <button data-view="upload">전표 업로드</button>
   </nav>
 
   <main class="ot-main" id="plMain">
+    <div id="plSub" role="group" aria-label="예상실적 구분" hidden>
+      <button type="button" data-sub="brand" class="on">브랜드 예상</button>
+      <button type="button" data-sub="fcst">매장 예상</button>
+    </div>
     <div class="plan-actions" style="margin:0 0 14px">
       <label class="fld" style="min-width:150px">예상 월<select id="plMonth"></select></label>
       <div id="plMode" role="group" aria-label="계정 보기">
@@ -81,7 +84,7 @@
     </section>
 
     <section id="view-actual" class="view" hidden>
-      <h2>브랜드 월별 실적 추이</h2>
+      <h2>매장 아미스 — 월별 실적 추이</h2>
       <p class="view-sub">받은 브랜드 실적(25년1월~)과 선택한 월의 예상실적을 한 표에 나란히 둡니다. 월마다 액(백만원)과 율(매출액 대비 %)을 같이 보여줍니다. 보기(대분류·주요·전체)와 계정 접기는 브랜드 탭과 같습니다. 브랜드 실적표는 백만원 단위로 받은 값이라 합계에 ±1~2 오차가 있을 수 있습니다.</p>
       <div class="pnlwrap" id="actualTable"></div>
       <div id="actualNote" class="dnote-list"></div>
@@ -89,7 +92,7 @@
 
     <section id="view-fb" class="view" hidden>
       <h2>피드백 — 확정 실적 vs 예상 vs 점장님 예상</h2>
-      <p class="view-sub">위의 "예상 월"을 골라 월말에 확인합니다. <b>월 확정 실적</b>(전표가 반영된 최종 실적) · <b>매장(예상)</b>(매장 탭의 예상) · <b>매장예측(점장님)</b>(점장님이 입력한 예상)을 나란히 놓고, <b>GAP = 확정 − 예상</b>을 봅니다. 맨 아래에는 차이가 5백만원 이상인 계정이 올라오고, 차이 원인을 적을 수 있습니다.</p>
+      <p class="view-sub">위의 "예상 월"을 골라 월말에 확인합니다. <b>월 확정 실적</b>(전표가 반영된 최종 실적) · <b>매장(예상)</b>(브랜드 예상의 매장별 손익) · <b>매장예측(점장님)</b>(점장님이 입력한 예상)을 나란히 놓고, <b>GAP = 확정 − 예상</b>을 봅니다. 맨 아래에는 차이가 5백만원 이상인 계정이 올라오고, 차이 원인을 적을 수 있습니다.</p>
       <div id="fbBar"></div>
       <div class="pnlwrap" id="fbTable"></div>
       <div id="fbReasons"></div>
@@ -152,12 +155,12 @@
 <script>setTimeout(function(){var b=document.getElementById("bootLoad");if(b)b.style.display="none"},15000)</script>
 <script src="../vendor/supabase.min.js"></script>
 <script src="../vendor/xlsx.full.min.js"></script>
-<script src="../nav.js?v=202612181500"></script>
+<script src="../nav.js?v=202612182200"></script>
 <script src="../ot-seed.js?v=202612171500"></script>
 <script src="../labor-calc.js?v=202612171000"></script>
 <script src="../pnl-accounts.js?v=202611041000"></script>
 <script src="../pnl-gl.js?v=202612042300"></script>
 <script src="../pnl-est.js?v=202611041700"></script>
-<script src="../pnl.js?v=202612081000"></script>
+<script src="../pnl.js?v=202612182200"></script>
 </body>
 </html>
