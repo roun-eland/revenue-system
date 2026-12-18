@@ -622,30 +622,21 @@ async function renderDashMTD(ym, myReq) {
   // OT 열: 출퇴근 기록부에서 읽은 추가근무 시간(누적). 아직 OT를 읽어 저장하지 않은 기간은 — 로 표시 (출퇴근 기록부를 다시 올리면 채워짐)
   const otCells = r => r.hasOt ? `<td style="font-weight:600">${won(r.ftOt)}h</td><td style="font-weight:600">${won(r.mateOt)}h</td>` : '<td style="color:#bbb">—</td><td style="color:#bbb">—</td>';
   const rbOf = v => v > LABOR_CAP * 100 ? 'c' : v <= 24 ? 'g' : v <= 28 ? 'w' : 'c', scColOf = sc => !sc ? '' : sc.level === 'g' ? 'var(--good)' : sc.level === 'w' ? 'var(--warn)' : 'var(--crit)';
-  // 생산성 점수 (2026-12-18) — 점수(%)와 목표 생산성에서 필요한 시간 대비 초과 시간. 점 위치는 초과 비율(목표 대비 몇 % 더 썼는지).
-  //   막대: −20% ~ +30%, 세로선 = 목표(0%). 구간 색은 점수 신호등과 같다(점수 100% 이상 = 초과 0% 이하 초록, 90% 미만 = 약 +11% 초과 빨강).
-  const GB_MIN = -20, GB_MAX = 30, gbPos = p => (Math.max(GB_MIN, Math.min(GB_MAX, p)) - GB_MIN) / (GB_MAX - GB_MIN) * 100;
-  const goalBar = (prod, target, over, sc) => {
-    if (!sc || !(prod > 0) || !(target > 0)) return '<td>-</td>';
-    const p = (target / prod - 1) * 100, col = scColOf(sc), z = gbPos(0), r = gbPos((100 / PROD_CURVE.lampRed - 1) * 100);
-    const pTxt = (Math.round(p) > 0 ? '+' : '') + (Math.round(p) || 0) + '%', hTxt = (Math.round(over) > 0 ? '+' : '') + won(over) + 'h';
-    return `<td title="생산성 점수 ${sc.raw.toFixed(1)}% · 목표 생산성 ${won(target)}원/MH 대비 근무시간 ${pTxt} (${hTxt})">` +
-      `<div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:6px"><span></span><b style="color:${col};font-size:12.5px">${sc.shown.toFixed(0)}%</b><span style="font-size:10.5px;color:var(--muted2);text-align:right">${hTxt}</span></div>` +
-      `<div style="position:relative;height:7px;margin-top:2px;border-radius:5px;background:linear-gradient(to right,#d5ead9 0 ${z}%,#fbe7a6 ${z}% ${r}%,#f8cbc6 ${r}% 100%)">` +
-      `<span style="position:absolute;left:${z}%;top:-2px;width:2px;height:11px;margin-left:-1px;background:#6b6f76"></span>` +
-      `<span style="position:absolute;left:${Math.max(4, Math.min(96, gbPos(p)))}%;top:-2px;width:11px;height:11px;margin-left:-5.5px;border-radius:50%;background:${col};border:2px solid #fff;box-shadow:0 0 0 1px #d9dbe0;box-sizing:border-box"></span></div></td>`;
-  };
-  let html = '<table class="mtd"><colgroup><col style="width:12%"><col style="width:5.5%"><col style="width:3.5%"><col style="width:6%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:13%"><col style="width:6.5%"><col style="width:5%"><col style="width:5%"><col style="width:8%"><col style="width:6.5%"><col style="width:16%"></colgroup>' +
-    '<thead><tr><th>매장</th><th>점장</th><th>셀</th><th>누적<br>매출(억)</th><th title="매장 달성 가능 목표 — 잘 관리하는 매장이 그 매출에서 해낸 수준(일평균 매출 기준). 매장 칸에 마우스를 올리면 브랜드 최종 경영목표도 보입니다">달성목표<br>생산성</th><th>누적<br>생산성</th><th title="막대 위 % = 생산성 점수(누적 생산성 ÷ 달성목표 생산성). 점 색: 90% 미만 빨강 · 100% 이상 초록 · 사이 주황. 세로선 = 목표(100%), 점이 오른쪽일수록 목표보다 시간을 더 쓴 것">생산성<br>점수</th><th>누적<br>인건비율</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 정직원(관리자). 이번 달 누적">관리자<br>OT</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 메이트. 이번 달 누적">메이트<br>OT</th><th>메이트<br>초과시간</th><th title="그 매장이 목표생산성(100%)을 달성했을 때의 인건비율">목표<br>인건비율</th><th style="text-align:left" title="어느 요일유형·시간대 구간에서 시간을 더 쓰는지(월 기준 시간). 피어(같은 매출대 3개점) 대비를 먼저, 2개가 안 되면 목표(곡선) 대비로 채움, 가장 큰 1가지. 월 10시간 미만은 표시하지 않음">조치할 것</th></tr></thead><tbody>';
+  // 생산성 점수 신호등 — 빨강 <90% / 초록 ≥100% / 사이 주황 (PROD_CURVE.lampRed·lampGreen)
+  const lampTip = `생산성 점수 ${PROD_CURVE.lampRed}% 미만 빨강 · ${PROD_CURVE.lampGreen}% 이상 초록 · 사이 주황`;
+  const lampDot = sc => sc ? `<span title="${lampTip} (점수 ${sc.raw.toFixed(1)}%)" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${scColOf(sc)};vertical-align:middle;margin-right:5px"></span>` : '';
+  const scoreCell = sc => sc ? `<td>${lampDot(sc)}<b style="color:${scColOf(sc)}">${sc.shown.toFixed(0)}%</b></td>` : '<td>-</td>';
+  let html = '<table class="mtd"><colgroup><col style="width:11%"><col style="width:5.5%"><col style="width:3.5%"><col style="width:5.5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:7%"><col style="width:8%"><col style="width:6%"><col style="width:6%"><col style="width:6.5%"><col style="width:7.5%"><col style="width:20.5%"></colgroup>' +
+    '<thead><tr><th>매장명</th><th>점장</th><th>셀</th><th title="단위: 억원">누적매출</th><th title="매장 달성 가능 목표 — 잘 관리하는 매장이 그 매출에서 해낸 수준(일평균 매출 기준). 매장 칸에 마우스를 올리면 브랜드 최종 경영목표도 보입니다">목표생산성</th><th>누적생산성</th><th title="점 색 = 신호등: 생산성 점수 90% 미만 빨강 · 100% 이상 초록 · 사이 주황">생산성 점수</th><th>누적 인건비율</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 정직원(관리자). 이번 달 누적">관리자 OT</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 메이트. 이번 달 누적">메이트 OT</th><th>초과시간</th><th title="그 매장이 목표생산성(100%)을 달성했을 때의 인건비율">목표 인건비율</th><th title="어느 요일유형·시간대 구간에서 시간을 더 쓰는지(월 기준 시간). 피어(같은 매출대 3개점) 대비를 먼저, 2개가 안 되면 목표(곡선) 대비로 채움, 가장 큰 1가지. 월 10시간 미만은 표시하지 않음">조치할 것</th></tr></thead><tbody>';
   html += `<tr style="background:var(--surface-1);font-weight:700"><td title="브랜드 합계 — 인건비율에는 본부 인건비 안분액 포함">로운 <span style="font-size:11px;font-weight:400;color:var(--muted2)">브랜드</span></td><td></td><td></td><td>${(tSales / 1e8).toFixed(2)}</td>` +
     `<td>${bTargetProd != null ? won(bTargetProd) : '-'}</td><td><b>${won(tSales / tMH)}</b></td>` +
-    goalBar(tSales / tMH, bTargetProd, bOver, bSc) +
+    scoreCell(bSc) +
     `<td><span class="band ${rbOf(ratioTot)}">${ratioTot.toFixed(1)}%</span></td>` +
     otCells(rows.some(r => r.hasOt) ? { hasOt: true, ftOt: rows.reduce((t, r) => t + (r.ftOt || 0), 0), mateOt: rows.reduce((t, r) => t + (r.mateOt || 0), 0) } : { hasOt: false }) +
     `<td style="color:${bOver > 0 ? 'var(--crit)' : 'var(--good)'};font-weight:700">${bOver > 0 ? '+' + won(bOver) : won(bOver)}h</td>` +
     `<td><b style="color:var(--ink,#111)">${bTargetRatio.toFixed(1)}%</b></td><td class="sg" data-code="*" style="text-align:left;font-size:12px;font-weight:400;white-space:nowrap">…</td></tr>`;
   for (const r of rows) {
-    const w = Math.round(Math.abs(r.over) / maxOver * 50);
+    const w = Math.round(Math.abs(r.over) / maxOver * 18);
     const rb = r.ratio > LABOR_CAP * 100 ? 'c' : r.ratio <= 24 ? 'g' : r.ratio <= 28 ? 'w' : 'c';
     const capMark = r.ratio > LABOR_CAP * 100 ? ` title="상한 ${Math.round(LABOR_CAP * 100)}% 초과"` : '';
     const sc = prodScore(r.prod, r.targetProd);
@@ -657,7 +648,7 @@ async function renderDashMTD(ym, myReq) {
     const flag = (r.estDays ? ' <span style="color:var(--crit);font-size:11px">급여 추정</span>' : r.badPeriods.length ? ' <span style="color:var(--warn);font-size:11px">시간차 확인</span>' : '') + adjFlag;
     html += `<tr class="rowlink" data-code="${r.code}"><td title="${basis}">${r.name}${flag}</td><td>${adjEsc(leadOf(r.code, ym).lead_name || '-')}</td><td>${leadOf(r.code, ym).cell ? leadOf(r.code, ym).cell + '셀' : '-'}</td><td>${(r.sales / 1e8).toFixed(2)}</td>` +
       `<td title="브랜드 최종 경영목표 ${won(prodMgmtAt(r.dailyX))}원/MH (참고)">${r.targetProd != null ? won(r.targetProd) : '-'}</td><td><b>${won(r.prod)}</b></td>` +
-      goalBar(r.prod, r.targetProd, r.over, sc) +
+      scoreCell(sc) +
       `<td><span class="band ${rb}"${capMark}>${r.ratio.toFixed(1)}%</span></td>` +
       otCells(r) +
       `<td style="color:${overColor};font-weight:700">${r.over > 0 ? '+' + won(r.over) : won(r.over)}h <span class="mini" style="width:${w}px;background:${overColor}"></span></td>` +
