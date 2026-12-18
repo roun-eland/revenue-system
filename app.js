@@ -2048,7 +2048,7 @@ function invalidateSeasonCalcCaches() {
   costCache.clear();
   costByStoreCache.clear();
   costRangeCache.clear();
-  return sb.from('pivot_snapshot').delete().gt('id', 0).then(({ error }) => { if (error) console.error('pivot_snapshot 캐시 삭제 실패:', error); });
+  return Promise.resolve(); // 저장된 계산값은 지우지 않는다 — 데이터 변경 시각(data_changes)과 비교해 "새 데이터 있음"으로 알린다
 }
 
 // ---- 자재명 유사도 (브랜드/공급처가 바뀌어 자재코드가 달라진 경우를 후보로 찾기 위함) ----
@@ -5145,12 +5145,33 @@ function isSeasonClosed(season) {
   const todayStr = new Date().toISOString().slice(0, 10);
   return season.end_month < todayStr;
 }
+// ---- 계산 결과 저장 (calc_snapshots, 2026-12-18) ----
+// 한 번 계산한 메뉴×매장 그램·손님수를 (시즌·단위·기간)별로 저장해 두고 다음부터 바로 보여 준다. 데이터(자재·매출·레시피 등)가 바뀌면 DB 트리거가
+// data_changes에 시각을 남기고, 저장값이 그보다 오래됐으면 "새 데이터 있음"을 알린다(값은 지우지 않는다). "피벗 최신화"를 누르면 다시 계산해 덮어쓴다.
+// 저장은 기획자만 된다(RLS). 계산 방식(computeMenuConsumption)을 바꾸면 CALC_VERSION을 올린다.
+const CALC_VERSION = 1;
+let pivotForceRecalc = false;   // "피벗 최신화" 중에는 저장값을 건너뛰고 다시 계산
+let snapshotSeen = null;        // 이번 화면에 쓰인 저장값 정보 { computedAt, stale }
+let pivotStaleOk = false;       // 오래된 저장값은 "새 데이터 있음"을 띄우는 화면(모델별 비교)에서만 쓴다. 그 밖의 화면(신호등·시계열 등)은 예전처럼 다시 계산
+async function currentDataStamp() {
+  const { data } = await sb.from('data_changes').select('changed_at').order('changed_at', { ascending: false }).limit(1);
+  return data && data[0] ? data[0].changed_at : null;
+}
 async function fetchPivotSnapshot(seasonId, periodUnit, periodStart, periodEnd) {
-  const { data, error } = await fetchAllRows('pivot_snapshot', q => q
-    .eq('season_id', seasonId).eq('period_unit', periodUnit)
-    .eq('period_start', periodStart).eq('period_end', periodEnd));
-  if (error || !data || !data.length) return null;
-  return data;
+  if (pivotForceRecalc) return null;
+  const [{ data: row, error }, stamp] = await Promise.all([
+    sb.from('calc_snapshots').select('payload,computed_at,data_asof,calc_version')
+      .eq('season_id', seasonId).eq('period_unit', periodUnit).eq('period_start', periodStart).eq('period_end', periodEnd).maybeSingle(),
+    currentDataStamp(),
+  ]);
+  if (error || !row || row.calc_version !== CALC_VERSION) return null;
+  const rows = [];
+  (row.payload || []).forEach(x => x.p.forEach(([store_code, grams, store_customers]) => rows.push({ menu_name: x.m, store_code, grams, store_customers })));
+  if (!rows.length) return null;
+  const stale = !!stamp && (!row.data_asof || new Date(stamp) > new Date(row.data_asof));
+  if (stale && !pivotStaleOk) return null;
+  snapshotSeen = { computedAt: snapshotSeen && snapshotSeen.computedAt < row.computed_at ? snapshotSeen.computedAt : row.computed_at, stale: stale || !!(snapshotSeen && snapshotSeen.stale) };
+  return rows;
 }
 // 저장된 스냅샷 행들을 computeMenuConsumption의 results 배열과 같은 모양(메뉴별 per_store)으로 복원한다 —
 // pivotGroupValue는 store_code/grams/store_customers만 보므로 이 세 필드만 있으면 충분하다.
@@ -5162,22 +5183,14 @@ function reconstructResultsFromSnapshot(rows) {
   });
   return [...byMenu.values()];
 }
-async function savePivotSnapshotFromResults(seasonId, periodUnit, periodStart, periodEnd, results) {
-  const rows = [];
-  (results || []).forEach(r => {
-    (r.per_store || []).forEach(s => {
-      rows.push({
-        season_id: seasonId, period_unit: periodUnit, period_start: periodStart, period_end: periodEnd,
-        store_code: s.store_code, menu_name: r.menu_name,
-        grams: s.grams ?? null, store_customers: s.store_customers ?? null,
-      });
-    });
-  });
-  if (!rows.length) return;
-  for (let i = 0; i < rows.length; i += 500) {
-    const batch = rows.slice(i, i + 500);
-    await sb.from('pivot_snapshot').upsert(batch, { onConflict: 'season_id,period_unit,period_start,period_end,store_code,menu_name' });
-  }
+// asof: 계산을 시작할 때의 마지막 데이터 변경 시각(계산 중에 데이터가 바뀌면 "새 데이터 있음"이 뜨도록)
+async function savePivotSnapshotFromResults(seasonId, periodUnit, periodStart, periodEnd, results, asof) {
+  const payload = (results || []).map(r => ({ m: r.menu_name, p: (r.per_store || []).map(x => [x.store_code, x.grams ?? null, x.store_customers ?? null]) })).filter(x => x.p.length);
+  if (!payload.length) return;
+  const data_asof = asof === undefined ? await currentDataStamp() : await asof;
+  const { error } = await sb.from('calc_snapshots').upsert({ season_id: seasonId, period_unit: periodUnit, period_start: periodStart, period_end: periodEnd,
+    calc_version: CALC_VERSION, payload, data_asof, computed_at: new Date().toISOString() }, { onConflict: 'season_id,period_unit,period_start,period_end' });
+  if (error) console.warn('계산 결과 저장 안 함:', error.message); // 매장 관리자는 저장 권한이 없어 여기로 온다
 }
 
 // designByMenu(menu_designs)에 없어도 recipe_items에 레시피가 등록된 메뉴는 존/합계 계산에서 빠지면 안 된다
@@ -5340,8 +5353,8 @@ async function loadPivotCompareDataOne(explicitRange) {
   // 캐시 확인은 가벼운 단건 조회라 먼저 해보고, 없을 때만 느린 계산(computeMenuConsumption)을
   // 나머지 조회들과 "같이" 병렬로 돌린다 — 순서대로(직렬로) 돌리면 원래 하나로 끝나던 대기시간이
   // 두 배 가까이 늘어난다(실측: 이 실수로 5~6분짜리가 20분 넘게 걸림).
-  let cachedRows = null;
-  if (closed) cachedRows = await fetchPivotSnapshot(seasonId, periodUnit, dateRange.start, dateRange.end);
+  const cachedRows = await fetchPivotSnapshot(seasonId, periodUnit, dateRange.start, dateRange.end);
+  const asof = cachedRows ? null : currentDataStamp();
 
   const basePromises = [
     getActualCostPerGram(seasonId),
@@ -5379,7 +5392,7 @@ async function loadPivotCompareDataOne(explicitRange) {
     const consumption = settled[8];
     if (consumption.error) return { error: consumption.error };
     results = consumption.results;
-    if (closed) savePivotSnapshotFromResults(seasonId, periodUnit, dateRange.start, dateRange.end, results);
+    savePivotSnapshotFromResults(seasonId, periodUnit, dateRange.start, dateRange.end, results, asof);
   }
 
   const rawDesignByMenu = new Map();
@@ -5810,11 +5823,13 @@ async function refreshPivotFromLatest(ev) {
   btn.disabled = true;
   btn.textContent = '최신화 중...';
   try {
+    pivotForceRecalc = true;
     await invalidateSeasonCalcCaches();
     if (pivotTab === 'A' || pivotTab === 'B') await loadPivotCompareView();
     else if (pivotTab === 'S') await loadSignalView();
     else if (pivotTab === 'C') await loadPivotTimeSeriesView();
   } finally {
+    pivotForceRecalc = false;
     btn.disabled = false;
     btn.textContent = original;
   }
@@ -5938,12 +5953,22 @@ function buildPivotAlloc(data) {
   return AL;
 }
 
+function showSnapshotInfo(info) {
+  const el = $('#pivotSnapInfo'); if (!el) return;
+  if (!info) { el.textContent = ''; return; }
+  if (info.fresh) { el.textContent = '방금 계산한 값입니다'; el.style.color = ''; return; }
+  const d = new Date(info.computedAt), p = n => String(n).padStart(2, '0');
+  el.textContent = `저장된 값 (${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())} 계산)` + (info.stale ? ' · 그 뒤에 데이터가 바뀌었습니다 — "피벗 최신화"를 누르면 다시 계산합니다' : '');
+  el.style.color = info.stale ? '#d9534f' : '';
+}
 async function loadPivotCompareView() {
   if (pivotTab === 'S') return loadSignalView();   // 신호등 탭은 같은 기간 컨트롤을 공유 — 기간을 바꾸면 신호등을 다시 계산
   const myToken = ++pivotLoadToken;
   const tbl = $('#pivotTable');
   tbl.innerHTML = '<tbody><tr><td style="padding:24px;color:var(--muted)">불러오는 중...</td></tr></tbody>';
-  const data = await loadPivotCompareData();
+  snapshotSeen = null; showSnapshotInfo();
+  pivotStaleOk = true;
+  let data; try { data = await loadPivotCompareData(); } finally { pivotStaleOk = false; }
   if (myToken !== pivotLoadToken) return; // 그 사이 다른 탭/필터로 넘어감 — 이 결과는 버린다
   if (!data.error) {
     await attachPivotUnmatched(data);
@@ -5956,6 +5981,7 @@ async function loadPivotCompareView() {
     const wsel = $('#pivotWeekSelect');
     if (wsel.selectedIndex > 0) { wsel.selectedIndex -= 1; return loadPivotCompareView(); }
   }
+  showSnapshotInfo(data.error ? null : (snapshotSeen || { fresh: true }));
   pivotCompareCache = data;
   if (!data.error && pivotTab === 'A') {
     const sel = $('#pivotStoreSelect');
