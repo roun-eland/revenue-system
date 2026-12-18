@@ -113,8 +113,8 @@ async function loadMonth(ym) {
   S.ym = ym; S.D = null;
   setMsg('불러오는 중…');
   try {
-    const [D, adj, fc] = await Promise.all([loadData(ym), loadAdjust(ym), loadForecast(ym).catch(e => { console.warn('매장예측을 불러오지 못했습니다', e); return { amt: {}, plan: {} }; })]);
-    S.D = D; S.adj = adj; S.fc = fc; S.fb = null;
+    const [D, adj, ov, fc] = await Promise.all([loadData(ym), loadAdjust(ym), loadOverride(ym).catch(e => { console.warn('수정 값을 불러오지 못했습니다', e); return {}; }), loadForecast(ym).catch(e => { console.warn('매장예측을 불러오지 못했습니다', e); return { amt: {}, plan: {} }; })]);
+    S.D = D; S.adj = adj; S.ov = ov; S.fc = fc; S.fb = null;
     setMsg('');
     renderAll();
   } catch (e) { setMsg('불러오기 실패: ' + (e.message || e), true); }
@@ -342,15 +342,40 @@ function adjLeaf(scope) {
 }
 const addLeaf = (a, b) => { const o = { ...a }; for (const k of Object.keys(b)) o[k] = (o[k] || 0) + b[k]; return o; };
 
+// ---------- 사람이 고친 값 (pnl_override) ----------
+// 대상(매장코드·'abr'·'acorp'·'special')별 {계정: {amount, reason}}. amount 가 있으면 계산값 대신 쓴다(계산값이 바뀌어도 유지).
+// 하위 계정이 있는 줄을 고치면 그 줄 합계가 고친 값이 되도록 첫 하위 계정에 몰아넣는다. 외형매출을 고치면 부가세도 따라 바뀐다.
+async function loadOverride(ym) {
+  const data = await pageAll((a, b) => sb.from('pnl_override').select('scope,account_code,amount,reason').eq('ym', ym).order('scope').order('account_code').range(a, b));
+  const out = {};
+  for (const r of data) (out[r.scope] = out[r.scope] || {})[r.account_code] = { amount: r.amount == null ? null : +r.amount, reason: r.reason || '' };
+  return out;
+}
+const leafCodes = a => a.children.length ? a.children.flatMap(c => leafCodes(PNL_BY[c])) : [a.code];
+function applyOverride(scope, leaf) {
+  const list = Object.entries((S.ov || {})[scope] || {}).filter(([c, o]) => o.amount != null && PNL_BY[c]).sort((x, y) => PNL_BY[x[0]].level - PNL_BY[y[0]].level);
+  if (!list.length) return leaf;
+  const out = { ...leaf };
+  for (const [code, o] of list) {
+    const ls = leafCodes(PNL_BY[code]);
+    for (const l of ls) delete out[l];
+    out[ls[0]] = o.amount;
+    if (code === 'gross_direct') out.vat = o.amount / 11;
+  }
+  return out;
+}
+
 // 모든 열 값 계산: 매장별(특이 포함) · 매장합계 · 안분(데이터 대기) · 브랜드 특이
 function computeAll() {
-  const D = S.D, store = {}, metas = {};
+  const D = S.D, store = {}, metas = {}, base = {};
   let sum = {};
   const leaves = {};                       // 매장별 말단 값 — 예상 스냅샷 저장·피드백 비교용
   const mSum = { gen: {}, prem: {} };      // 모델별(일반 매장 / 프리미엄 매장) 합 — 매장 탭에서 선택 매장과 같은 모델 열로 쓴다
   for (const c of STORES) {
     const b = baseLeaf(c); metas[c] = b.meta;
-    const leaf = addLeaf(applyFix(c, applySets(c, b.leaf)), adjLeaf(c));
+    const calc = addLeaf(applyFix(c, applySets(c, b.leaf)), adjLeaf(c));
+    const leaf = applyOverride(c, calc);
+    base[c] = evalTree(calc);
     leaves[c] = leaf;
     store[c] = evalTree(leaf);
     sum = addLeaf(sum, leaf);
@@ -358,13 +383,18 @@ function computeAll() {
   }
   const total = evalTree(sum);
   const model = { gen: evalTree(mSum.gen), prem: evalTree(mSum.prem) };
-  const alloc = evalTree({ ...estAllocLeaves(), [PNL_ID.true_ded]: TRUE_NET_DED, [PNL_ID.int_inc]: INT_INC_EST, [PNL_ID.fin_cost]: FIN_COST_EST });   // 안분비 = 법인 안분(직전 3개월 평균) + 브랜드 안분(최근 달) + 금융손익·진이익 차감
+  const abrCalc = allocLeaves('brand'), acorpCalc = allocLeaves('corp');
+  const abrLeaf = applyOverride('abr', abrCalc), acorpLeaf = applyOverride('acorp', acorpCalc);
+  const sumOf = o => Object.values(o).reduce((t, v) => t + v, 0);
+  const AL = D.est ? { brand: sumOf(abrLeaf), corp: sumOf(acorpLeaf) } : null;   // 매장별 안분비 배분에 쓰는 합계(고친 값 반영)
+  base.abr = evalTree(abrCalc); base.acorp = evalTree(acorpCalc);
+  const alloc = evalTree({ ...addLeaf(acorpLeaf, abrLeaf), [PNL_ID.true_ded]: TRUE_NET_DED, [PNL_ID.int_inc]: INT_INC_EST, [PNL_ID.fin_cost]: FIN_COST_EST });   // 안분비 = 법인 안분(직전 3개월 평균) + 브랜드 안분(최근 달) + 금융손익·진이익 차감
   const special = evalTree(adjLeaf('brand'));
   const brand = {};
   for (const a of PNL_ACC) brand[a.code] = total[a.code] + alloc[a.code] + special[a.code];
   // 세전이익이 음수면 법인세비용 0 — 열을 더한 값이 아니라 예상실적 열 자체의 세전이익으로 다시 계산 (양수일 때는 열 합과 같다)
   if (brand.pretax <= 0) { brand.tax = 0; brand.net = brand.pretax; brand.true_net = brand.net - brand.true_ded; }
-  return { store, total, alloc, special, brand, metas, model, leaves };
+  return { store, total, alloc, special, brand, metas, model, leaves, base, AL, abr: evalTree(abrLeaf), acorp: evalTree(acorpLeaf) };
 }
 // 매장 모델 — 로운샤브 프리미엄 매장(EST_PREMIUM) / 그 밖은 일반 매장
 const storeModel = c => (typeof EST_PREMIUM !== 'undefined' && EST_PREMIUM.has(c)) ? 'prem' : 'gen';
@@ -430,6 +460,41 @@ const rootOf = a => { let x = a; while (x.parent) x = PNL_BY[x.parent]; return x
 const firstLeaf = a => a.children.length ? firstLeaf(PNL_BY[a.children[0]]) : a;
 const editable = (a, mode) => mode !== 'l1' && !a.calc && !hasVisibleChild(a, mode) && EDIT_ROOTS.has(rootOf(a).code);
 
+const overridable = (a, mode) => mode !== 'l1' && !a.calc && !hasVisibleChild(a, mode) && (EDIT_ROOTS.has(rootOf(a).code) || rootOf(a).code === 'sales');
+function startOvEdit(td, scope) {
+  if (td.querySelector('input')) return;
+  const code = td.dataset.ov, M = scope === 'abr' ? S.C.abr : scope === 'acorp' ? S.C.acorp : S.C.store[scope];
+  const cur = Math.round(M[code]);
+  td.innerHTML = `<input class="edin" type="text" inputmode="numeric" value="${cur || ''}">`;
+  const inp = td.firstChild;
+  if (!cur && ((S.ov[scope] || {})[code] || {}).amount != null) inp.value = '0';   // 0 으로 고친 칸은 '0' 을 보여 줘야 지워서 계산값으로 되돌릴 수 있다
+  inp.focus(); inp.select();
+  const first = inp.value;
+  let done = false;
+  const finish = ok => {
+    if (done) return; done = true;
+    if (!ok || inp.value === first) { renderAll(); return; }
+    const t = inp.value.trim().replace(/,/g, '');
+    const nv = t === '' ? null : Math.round(Number(t));
+    if (nv !== null && !isFinite(nv)) { setMsg('숫자를 입력해 주세요.', true); renderAll(); return; }
+    saveOverride(scope, code, { amount: nv });
+  };
+  inp.onkeydown = e => { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
+  inp.onblur = () => finish(true);
+}
+// patch = { amount } 또는 { reason }. 이유만 바꿀 때는 화면을 다시 그리지 않는다(다음 칸을 누르는 중일 수 있다).
+async function saveOverride(scope, code, patch) {
+  const ym = S.ym, m = S.ov[scope] || (S.ov[scope] = {}), old = m[code] || { amount: null, reason: '' };
+  if ('reason' in patch && (patch.reason || '') === old.reason) return;
+  setMsg('저장 중…');
+  const { error } = await sb.from('pnl_override').upsert({ ym, scope, account_code: code, ...patch }, { onConflict: 'ym,scope,account_code' });
+  if (error) { setMsg('저장 실패: ' + error.message, true); if ('amount' in patch) renderAll(); return; }
+  m[code] = { ...old, ...patch, ...('reason' in patch ? { reason: patch.reason || '' } : {}) };
+  setMsg('저장했습니다');
+  setTimeout(() => { if ($('plMsg').textContent === '저장했습니다') setMsg(''); }, 1500);
+  if ('amount' in patch) renderAll();
+}
+
 function startEdit(td) {
   if (td.querySelector('input')) return;
   const a = PNL_BY[td.dataset.ed];
@@ -485,30 +550,47 @@ function renderBrand(C) {
   $('brandTable').hidden = all;
   if (all) return;
   const t = S.target, isStore = t === 'total' || vs.includes(t);
-  const M = t === 'total' ? C.total : t === 'abr' ? evalTree(allocLeaves('brand')) : t === 'acorp' ? evalTree(allocLeaves('corp')) : t === 'special' ? C.special : C.store[t];
+  const M = t === 'total' ? C.total : t === 'abr' ? C.abr : t === 'acorp' ? C.acorp : t === 'special' ? C.special : C.store[t];
   const name = list.find(x => x[0] === t)[1];
   const base = isStore ? M.sales : C.brand.sales;   // 안분비·특이비용 열의 비율은 브랜드 매출 대비
-  const W = 300 + 2 * (140 + 72);
-  let h = `<table class="pnl" style="width:${W}px;min-width:${W}px"><colgroup><col style="width:300px"><col style="width:140px"><col style="width:72px"><col style="width:140px"><col style="width:72px"></colgroup>` +
-    `<thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상</th><th class="num">예상실적</th><th class="num">비율</th><th class="num">${esc(name)}</th><th class="num">비율</th></tr></thead><tbody>`;
+  const hasWhy = t !== 'total';                       // 수정 이유 열 (합계는 고칠 수 없다)
+  const canFix = hasWhy && t !== 'special';          // 매장·안분비는 고친 값을 pnl_override 에 저장, 특이비용은 기존 직접 입력(pnl_adjust)
+  const ovs = (S.ov || {})[t] || {};
+  const W = 300 + 2 * (140 + 72) + (hasWhy ? 260 : 0);
+  let h = `<table class="pnl" style="width:${W}px;min-width:${W}px"><colgroup><col style="width:300px"><col style="width:140px"><col style="width:72px"><col style="width:140px"><col style="width:72px">${hasWhy ? '<col style="width:260px">' : ''}</colgroup>` +
+    `<thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상</th><th class="num">예상실적</th><th class="num">비율</th><th class="num">${esc(name)}</th><th class="num">비율</th>${hasWhy ? '<th>수정 이유</th>' : ''}</tr></thead><tbody>`;
   for (const a of visibleRows(S.mode)) {
     const ed = S.planner && t === 'special' && editable(a, S.mode);
+    const fx = S.planner && canFix && overridable(a, S.mode);
+    const o = canFix ? ovs[a.code] : null, changed = !!o && o.amount != null;
+    let why = '';
+    if (hasWhy) {
+      const r = (ovs[a.code] || {}).reason || '';
+      why = '<td class="plan">' + (S.planner && (fx || ed || r) ? `<textarea class="plin" rows="1" data-why="${a.code}" placeholder="수정 이유">${esc(r)}</textarea>` : `<span style="white-space:pre-wrap">${esc(r)}</span>`) + '</td>';
+    }
+    const shown = changed ? `<b style="color:#c2410c">${nf(M[a.code])}</b><span style="display:block;font-size:10px;color:var(--muted)">계산 ${nf(C.base[t][a.code])}</span>` : nf(M[a.code]);
+    const attr = ed ? ` data-ed="${a.code}" title="눌러서 직접 입력 (Enter 저장, Esc 취소)"` : fx ? ` data-ov="${a.code}" title="눌러서 수정 (Enter 저장, Esc 취소, 비우면 계산값)"` : '';
     h += `<tr class="${rowCls(a)}">${labelCell(a, S.mode, isStore && a.id === 'op' ? 'op_ex' : null)}` +
       `<td class="num">${nf(C.brand[a.code])}</td><td class="num r">${a.code === 'gross' ? '' : pf(C.brand[a.code], C.brand.sales)}</td>` +
-      `<td class="num${ed ? ' ed' : ''}"${ed ? ` data-ed="${a.code}" title="눌러서 직접 입력 (Enter 저장, Esc 취소)"` : ''}>${nf(M[a.code])}</td><td class="num r">${a.code === 'gross' ? '' : pf(M[a.code], base)}</td></tr>`;
+      `<td class="num${ed || fx ? ' ed' : ''}"${attr}>${shown}</td><td class="num r">${a.code === 'gross' ? '' : pf(M[a.code], base)}</td>${why}</tr>`;
   }
-  const AL = estAllocTotals(), totNet = C.total.sales || 0;
+  const AL = C.AL, totNet = C.total.sales || 0;
+  const whyPad = hasWhy ? '<td></td>' : '';
   if (isStore && !S.folded.has('op_ex')) {
     const allocOf = kind => AL && totNet ? -(AL[kind] * (M.sales || 0) / totNet) : null;
     for (const [n, kind] of [['브랜드 안분비', 'brand'], ['법인 안분비', 'corp']]) {
       const v = allocOf(kind);
       h += `<tr class="l1 lf ex"><td class="nm" style="padding-left:20px"><span class="car"></span>${n} <span class="pend">${AL ? (t === 'total' ? '전체' : '매출 비례 안분') : '데이터 대기'}</span></td><td class="num"></td><td class="num r"></td>` +
-        (v == null ? '<td class="num"><span class="z">-</span></td><td class="num r"></td>' : `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`) + '</tr>';
+        (v == null ? '<td class="num"><span class="z">-</span></td><td class="num r"></td>' : `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`) + whyPad + '</tr>';
     }
     const after = M.op + (allocOf('brand') || 0) + (allocOf('corp') || 0);
-    h += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td><td class="num">${nf(C.brand.op)}</td><td class="num r">${pf(C.brand.op, C.brand.sales)}</td><td class="num">${nf(after)}</td><td class="num r">${pf(after, M.sales)}</td></tr>`;
+    h += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td><td class="num">${nf(C.brand.op)}</td><td class="num r">${pf(C.brand.op, C.brand.sales)}</td><td class="num">${nf(after)}</td><td class="num r">${pf(after, M.sales)}</td>${whyPad}</tr>`;
   }
-  $('brandTable').innerHTML = h + '</tbody></table>';
+  const box = $('brandTable');
+  box.innerHTML = h + '</tbody></table>';
+  if (hasWhy && S.planner && S.mode === 'l1') box.insertAdjacentHTML('beforeend', '<p class="dnote">숫자를 고치거나 이유를 적으려면 위에서 "주요 계정" 또는 "전체 계정"을 누르세요.</p>');
+  box.querySelectorAll('td[data-ov]').forEach(td => { td.onclick = () => startOvEdit(td, t); });
+  box.querySelectorAll('textarea[data-why]').forEach(x => { fcAutoH(x); x.oninput = () => fcAutoH(x); x.onblur = () => saveOverride(t, x.dataset.why, { reason: x.value.trim() || null }); });
 }
 
 // 월별 실적 추이 — 받은 실적(백만원) + 선택한 월의 예상실적 열. 금액 / 매출 대비 % 전환
@@ -534,7 +616,7 @@ function renderStore(C) {
     h += `<tr class="${rowCls(a)}">${labelCell(a, 'main', a.id === 'op' ? 'op_ex' : null)}` + colsDef.map(([, , , M]) => `<td class="num">${nf(M[a.code])}</td><td class="num r">${pf(M[a.code], M.sales)}</td>`).join('') + '</tr>';
   }
   // 영업이익 밑: 브랜드 안분비·법인 안분비 — 브랜드·법인 안분 합계를 매장 순매출 비율로 나눈다 → 안분 후 영업이익 (영업이익 줄을 눌러 접고 펼침)
-  const AL = estAllocTotals(), totNet = C.total.sales || 0;
+  const AL = C.AL, totNet = C.total.sales || 0;
   const allocOf = (M, kind) => AL && totNet ? -(AL[kind] * (M.sales || 0) / totNet) : null;
   const allocCells = (M, kind) => { const v = allocOf(M, kind); return v == null ? '<td class="num"><span class="z">-</span></td><td class="num r"></td>' : `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`; };
   if (!S.folded.has('op_ex')) {

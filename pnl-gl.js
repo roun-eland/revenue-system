@@ -166,7 +166,7 @@ function renderActual(C) {
   const AW = 60, PW = 46, W = 250 + cols.length * (AW + PW) + 20;   // 월마다 액(백만원) / 율(매출액 대비 %) 두 칸
   const withAlloc = kind === 'store' || kind === 'stores';
   if (withAlloc) {   // 열마다 안분비(음수) = −(안분 합계 × 매장 순매출 비율)
-    const AL = S.glAlloc, ALE = estAllocTotals(), totE = C.total.sales || 0;
+    const AL = S.glAlloc, ALE = C.AL, totE = C.total.sales || 0;
     for (const c of cols) {
       let sh = null, B = 0, Cp = 0;
       if (c.est) { if (ALE && totE) { sh = (c.M.sales || 0) / totE; B = ALE.brand; Cp = ALE.corp; } }
