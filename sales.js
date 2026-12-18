@@ -13,7 +13,7 @@ const eok = n => (n / 1e8).toFixed(2) + '억';
 const man = n => won(n / 1e4) + '만';
 
 // ---------- 모델 상수 ----------
-const MODEL_VERSION = 'sfv1';
+const MODEL_VERSION = 'sfv2';   // sfv2 = sfv1 + 대목일 달력(OT_SPECIAL_DAYS)
 const P199 = new Set(['RU030', 'RU031', 'RU033', 'RU035', 'RU037', 'RU039', 'RU041']);
 const PREMIER = new Set(['RU042', 'RU043', 'RU044', 'RU045', 'RU046', 'RU047']);
 const PMODEL = code => P199.has(code) ? '199' : PREMIER.has(code) ? '프리미어' : '일반';
@@ -84,7 +84,22 @@ function getRun(ym) { return RUNS.find(r => r.ym === ym && r.kind === '확정') 
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
 const avg = a => a.reduce((t, x) => t + x, 0) / a.length;
 
-// BASE: 컷오프 이전 최근 4회 같은 요일 실적의 중앙값 (공휴일·휴점 제외, 최대 12주 소급)
+// 대목일 반영: 그 날은 '평소 같은 요일(또는 토요일) × 배율'로 잡고, 월 합계는 그대로 두도록 그 달의 모든 날에 같은 비율을 곱한다.
+// (계절비가 이미 대목일이 낀 월 평균이라, 그대로 얹으면 이중 계산된다 — 평일이 낮아지고 대목일이 올라간다.)
+function shapeSpecial(cur, shaped) {
+  const days = Object.keys(cur);
+  if (!days.some(d => otSpecialDay(d))) return cur;
+  const a = days.reduce((t, d) => t + cur[d], 0), b = days.reduce((t, d) => t + shaped[d], 0);
+  if (!b) return cur;
+  return Object.fromEntries(days.map(d => [d, Math.round(shaped[d] * a / b / 1000) * 1000]));
+}
+// ordinary = 평소 같은 요일 값, sat = 평소 토요일 값
+function specialValue(d, ordinary, sat) {
+  const sp = otSpecialDay(d);
+  return !sp ? null : sp.sat ? sat * sp.sat : ordinary * (dowIdx(d) >= 5 ? sp.we : sp.wd);
+}
+
+// BASE: 컷오프 이전 최근 4회 같은 요일 실적의 중앙값 (공휴일·대목일·휴점 제외, 최대 12주 소급)
 function baseFor(code, cutoff) {
   const m = SALES[code] || new Map();
   const min = P199.has(code) ? P199_FROM : '0000';
@@ -94,7 +109,7 @@ function baseFor(code, cutoff) {
     let d = addD(cutoff, -((dowIdx(cutoff) - idx + 7) % 7)); // 컷오프 이하 첫 해당 요일
     for (let k = 0; k < 12 && vals.length < 4; k++, d = addD(d, -7)) {
       if (d < min) break;
-      if (isHol(d)) continue;
+      if (isHol(d) || otSpecialDay(d)) continue;
       const v = m.get(d);
       if (v > 0) vals.push(v);
     }
@@ -207,10 +222,13 @@ function computeForecast(ym, cutoffDate, wx) {
     if (NEW_OPEN[code]) {
       // 신규점: 목표 월매출(augM)/30.4 × 요일 분포(프리미어 평균 계수) 가정치
       const perDay = s.augM / 30.4;
+      const cur = {}, shaped = {};
       for (const d of monthDates(ym)) {
-        daily[d] = (d < NEW_OPEN[code] || isClosed(code, d)) ? 0
-          : Math.round(perDay * (isHol(d) ? s.hol : s.wd[dowIdx(d)]) / 1000) * 1000;
+        if (d < NEW_OPEN[code] || isClosed(code, d)) { daily[d] = 0; continue; }
+        cur[d] = Math.round(perDay * (isHol(d) ? s.hol : s.wd[dowIdx(d)]) / 1000) * 1000;
+        shaped[d] = specialValue(d, perDay * s.wd[dowIdx(d)], perDay * s.wd[5]) ?? cur[d];
       }
+      Object.assign(daily, shapeSpecial(cur, shaped));
       meta = { sr: null, trend: null, src: '신규 가정치', open_from: NEW_OPEN[code] };
     } else {
       const base = baseFor(code, cutoff);
@@ -223,12 +241,17 @@ function computeForecast(ym, cutoffDate, wx) {
       const region = wx && wx.store[code], wBase = region != null ? wx.inputs.base[region] : null, wDays = region != null ? wx.inputs.days[region] : null;
       const useWx = wBase != null && wDays;
       let raw = 0, nOpen = 0, sumA = 0, sumF = 0;
+      const cur = {}, shaped = {};
       for (const d of monthDates(ym)) {
         if (isClosed(code, d)) { daily[d] = 0; continue; }
-        const idx = dowIdx(d);
+        const idx = dowIdx(d), ord = base[idx] !== null ? base[idx] : baseMean;
         // 평일 공휴일 = 요일 정체성 상실 → 평균×공휴일지수. 주말 공휴일 = 요일 유지.
-        const b = (isHol(d) && idx < 5) ? baseMean * s.hol : (base[idx] !== null ? base[idx] : baseMean);
-        const plain = Math.round(b * srv * t / 1000) * 1000;
+        const b = (isHol(d) && idx < 5) ? baseMean * s.hol : ord;
+        cur[d] = Math.round(b * srv * t / 1000) * 1000;
+        const sv = specialValue(d, ord, base[5] !== null ? base[5] : baseMean);
+        shaped[d] = sv === null ? cur[d] : sv * srv * t;
+      }
+      for (const [d, plain] of Object.entries(shapeSpecial(cur, shaped))) {
         let f = 0;
         if (useWx && wDays[d] != null) { f = wxEffect(wDays[d] - wBase, wx.coef); sumA += wDays[d]; sumF += f; }
         raw += plain; nOpen++;
@@ -445,10 +468,12 @@ function brandMethodNote(run, ym, rows) {
   const cl = Object.keys(OT_CLOSE_FROM).filter(c => run.daily.stores[c] && OT_CLOSE_FROM[c].slice(0, 7) === ym);
   if (cl.length) parts.push('특이: ' + cl.map(c => `${OT_DATA[c].name.replace(/점$/, '')}점 폐점(${+OT_CLOSE_FROM[c].slice(5, 7)}/${+OT_CLOSE_FROM[c].slice(8)}~)`).join(', '));
   // 자세한 근거는 마우스를 올리면 (화면은 짧게)
+  const sps = monthDates(ym).filter(d => otSpecialDay(d));
+  if (sps.length && run.model_version === 'sfv2') parts.push(`대목일 ${sps.length}일 반영`);
   const tip = `실적 ${through.slice(5).replace('-', '/')}까지의 요일별 값 × 전년 ${mm}월/${pm}월 계절비(평균 ${sr != null ? sr.toFixed(2) : '-'})` +
     (tr != null && Math.abs(tr - 1) > 0.0005 ? ` × 최근 추세(평균 ${tr.toFixed(2)})` : '') +
     (fg && rg ? ` · 직전 ${pm}월 동일매장 ${pct(rg.g)}` : '') + (clip ? ` · 추세 상·하한 ${clip}개점` : '') +
-    (w ? ` · 기준 4주 기온 평년 대비 ${sg(w.base)}℃, 비·눈은 영향 미확인으로 제외` : '') + ' · 행사는 미반영';
+    (w ? ` · 기준 4주 기온 평년 대비 ${sg(w.base)}℃, 비·눈은 영향 미확인으로 제외` : '') + (run.model_version === 'sfv2' && sps.length ? ` · 대목일(${sps.map(d => `${+d.slice(8)}일 ${otSpecialDay(d).label}`).join(', ')})은 작년·올해 실적 배율로 높이고 월 합계는 같게 맞춤` : '') + ' · 행사는 미반영';
   return { html: parts.join(' · '), tip };
 }
 
@@ -880,7 +905,7 @@ $('pubBtn').onclick = async () => {
     const { error } = await sb.from('sf_forecast_runs').insert({
       ym, version, kind: '확정', model_version: MODEL_VERSION, cutoff_date: cutoff,
       daily: fc, created_by: currentUser.id,
-      note: `sfv1 확정 발행 (컷오프 ${cutoff}${early ? `, 실적 ${fc.data_through}까지 반영한 월중 선발행` : ''}, 199전환 이전 데이터 미사용, RU046 가정치, 추세 미적용, 199·프리미어 계절비=일반군 평균` +
+      note: `sfv2 확정 발행 (컷오프 ${cutoff}${early ? `, 실적 ${fc.data_through}까지 반영한 월중 선발행` : ''}, 199전환 이전 데이터 미사용, RU046 가정치, 추세 미적용, 199·프리미어 계절비=일반군 평균` +
         (w ? `, 기온 보정 ${(w.effect * 100).toFixed(1)}% — 최근 4주 평년 대비 ${w.base >= 0 ? '+' : ''}${w.base}℃ → ${ymLabel(ym)} ${w.anom >= 0 ? '+' : ''}${w.anom}℃ 전망` : ', 날씨 미반영') + ')',
     });
     if (error) throw error;
