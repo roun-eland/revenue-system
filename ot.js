@@ -548,7 +548,7 @@ function otMtdRows(ym, salesRows, laborRows, periodRows) {
       if (wCov > 0) payRate = lc.payActual / wCov;
     }
     const tProd = prodTargetAt(sales / n / 1e6);
-    const costTarget = lc.fixed + payRate * Math.max(0, Sc / tProd - ftc - otAdjHours(code, ym, cutI)) * (mateC > 0 ? wAllC / mateC : 1);
+    const costTarget = lc.fixed + lc.leave + payRate * Math.max(0, Sc / tProd - ftc - otAdjHours(code, ym, cutI)) * (mateC > 0 ? wAllC / mateC : 1);
     // 목표생산성 = 그 매장 표준표(평일/주말, 없으면 72,000원/MH 엔진)를 9월 실제 매출에 그대로 적용했을 때
     // 나왔을 생산성(=매출÷필요MH) — "메이트 초과시간"도 이 기준(필요MH) 대비로 재정의한다(값은 동일, 관점만 전환:
     // 필요MH=필요총MH-FT 고정이므로 mh-need = mate-(need-ft) = 메이트 몫 초과분과 대수적으로 같다).

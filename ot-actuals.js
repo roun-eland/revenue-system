@@ -112,9 +112,9 @@ async function loadFeedback() {
   if (periods.length) {
     const covDays = periods.reduce((t, p) => t + dayCount(p.period_start, p.period_end), 0);
     const covSales = periods.reduce((t, p) => t + salesInRange(p.period_start, p.period_end), 0);
-    const matePay = periods.reduce((t, p) => t + Number(p.mate_pay), 0);
     if (covSales > 0) {
       const frac = covDays / monthDays;
+      const lv = lcMateLeave(periods, monthDays, covDays), matePay = lv.regular + lv.accrued;   // 연차수당은 날짜만큼만
       const cost = matePay + fullpay0 * frac + nfull * 100000 * frac + covSales / 1.1 * 0.006;
       actRatio = cost / (covSales / 1.1) * 100;
       ratioNote = `계획 ${planRatio.toFixed(1)}% 대비 ${(actRatio - planRatio) >= 0 ? '+' : ''}${(actRatio - planRatio).toFixed(1)}%p · 급여 ${periods.length}주 반영 (${periods[0].period_start.slice(5)}~${periods[periods.length - 1].period_end.slice(5)}, 정직원 일할)`;
@@ -154,7 +154,8 @@ async function loadFeedback() {
     let wRatio = null;
     if (p2 && wS > 0) {
       const frac = dayCount(w.periodStart, w.periodEnd) / monthDays;
-      wRatio = (Number(p2.mate_pay) + fullpay0 * frac + nfull * 100000 * frac + wS / 1.1 * 0.006) / (wS / 1.1) * 100;
+      const lv = lcMateLeave([p2], monthDays, dayCount(w.periodStart, w.periodEnd));
+      wRatio = (lv.regular + lv.accrued + fullpay0 * frac + nfull * 100000 * frac + wS / 1.1 * 0.006) / (wS / 1.1) * 100;
     }
     return { w, wS, wMH, wNeed, pay: p2 ? Number(p2.mate_pay) : null, wRatio, prod: wMH ? wS / wMH : null };
   }).filter(Boolean);
@@ -169,7 +170,7 @@ async function loadFeedback() {
         <td>${r.prod ? won(r.prod) : '—'}</td>
         <td style="${rc(r.wRatio)}">${r.wRatio != null ? r.wRatio.toFixed(1) + '%' : '—'}</td></tr>`).join('')}
       </tbody></table></div>
-      <p class="dnote">인건비율(주간) = (메이트 급여 + 정직원 급여·연차 일할 + 퇴직 0.6%) ÷ 주간 순매출. 밴드: <span class="band g">≤24%</span> <span class="band w">24~28%</span> <span class="band c">&gt;28%</span> · 급여 미입력 주는 실적 입력 탭에서 해당 주차를 올리면 채워집니다.</p></div>`;
+      <p class="dnote">인건비율(주간) = (메이트 급여 + 정직원 급여·연차 일할 + 퇴직 0.6%) ÷ 주간 순매출. 메이트 연차수당(15일 급여에 반영)은 그 주 일수만큼만 넣습니다(급여 칸은 급여대장 금액 그대로). 밴드: <span class="band g">≤24%</span> <span class="band w">24~28%</span> <span class="band c">&gt;28%</span> · 급여 미입력 주는 실적 입력 탭에서 해당 주차를 올리면 채워집니다.</p></div>`;
   }
 
   if (worstDows.length)

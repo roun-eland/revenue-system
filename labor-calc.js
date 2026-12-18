@@ -13,8 +13,22 @@ const LC = {
   RETIRE_PER_FT: 300000,     // 퇴직급여 — 정직원 1인당 월 (2026-10-19 사용자 지정, 기존 순매출 0.6% 대체)
   HQ_MONTHLY: 65000000,      // 본부 인건비 안분(본부 스태프·퇴직충당금 등) 월 합계 (2026-10-19 사용자 지정)
   WARN_RATIO_MIN: 0.8,       // 급여대장 시간 ÷ 출퇴근 기록 시간이 이 범위를 벗어나면 "확인 필요"로만 표시(계산은 그대로)
-  WARN_RATIO_MAX: 1.2
+  WARN_RATIO_MAX: 1.2,
+  MATE_LEAVE_DAYS: 0.78       // 메이트 연차수당 크기 = 평소 하루 급여의 0.78일 치 (26년 9~11월 브랜드 급여대장: 15일 낀 급여 − 앞뒤 급여, 매달 약 1,100만원)
 };
+// 메이트 연차수당은 급여대장에서 15일이 낀 구간에 한꺼번에 들어온다 → 인건비율에는 날짜만큼만 반영한다 (2026-12-18 사용자 지정).
+//   periods = 반영하는 급여대장 구간, dim = 그 달 일수, days = 연차수당을 쌓을 일수(누적 기준일 또는 구간 일수)
+//   regular = 연차수당을 뺀 근무분 급여, accrued = 월 연차수당 × days/dim. 월말(days = dim)에는 regular + accrued = 실제 급여.
+function lcMateLeave(periods, dim, days) {
+  let pay = 0, len = 0, has15 = false;
+  for (const p of periods) {
+    pay += +p.mate_pay || 0;
+    for (let d = p.period_start; d <= p.period_end; d = lcAddDay(d, 1)) { len++; if (+d.slice(8) === 15) has15 = true; }
+  }
+  if (!len) return { regular: pay, accrued: 0 };
+  const leave = LC.MATE_LEAVE_DAYS * pay / (len + (has15 ? LC.MATE_LEAVE_DAYS : 0));
+  return { regular: pay - (has15 ? leave : 0), accrued: leave * days / dim };
+}
 
 // 선임점장 급여 안분 (2026-10-28 사용자 지시): 맨파워에 '선임점장' 직급이 있는 매장은 그 급여(직급 단가+직책수당)의 toBrand 비율을 매장 인건비에서 빼고
 // 본부(브랜드) 인건비에 더한다. 직급 단가는 기획자만 읽을 수 있어(RLS) 단가가 없는 화면(비기획자·홈)에서는 이관 없이 계산한다 — 그 화면에서도 브랜드 합계는 동일.
@@ -37,15 +51,15 @@ function lcSeniorMonthly(staff) {
 function lcStoreCost({ dim, eff, staff, dayRows, attByDate, periods, dataThrough }) {
   const lastIso = dayRows[dayRows.length - 1].iso;
   const payLimit = dataThrough && dataThrough > lastIso ? dataThrough : lastIso;
-  let payActual = 0, cutIso = null;
-  const covered = new Set(), bad = [];
+  let cutIso = null;
+  const covered = new Set(), bad = [], used = [];
   for (const p of periods || []) {
     if (p.period_end > payLimit) continue;                 // 데이터가 아직 올라오지 않은 날을 포함하는 구간은 쓰지 않음
     let att = 0;
     for (let d = p.period_start; d <= p.period_end; d = lcAddDay(d, 1)) att += +(attByDate[d] || 0);
     const r = att > 0 ? (+p.mate_mh || 0) / att : null;
     if (r == null || r < LC.WARN_RATIO_MIN || r > LC.WARN_RATIO_MAX) bad.push(p.period_start + '~' + p.period_end); // 참고 표시만
-    payActual += +p.mate_pay || 0;
+    used.push(p);
     for (let d = p.period_start; d <= p.period_end; d = lcAddDay(d, 1)) covered.add(d);
     if (!cutIso || p.period_end > cutIso) cutIso = p.period_end;
   }
@@ -59,9 +73,10 @@ function lcStoreCost({ dim, eff, staff, dayRows, attByDate, periods, dataThrough
     est += (+x.mate_mh || 0) * eff; estDays++;             // 급여대장 구간 사이의 빈 날짜(또는 급여대장 없음)는 추정
   }
   const frac = +cutIso.slice(8) / dim;
+  const lv = lcMateLeave(used, dim, +cutIso.slice(8)), payActual = lv.regular, leave = lv.accrued;   // 연차수당은 날짜만큼만
   const shift = lcSeniorMonthly(staff) * frac;                // 선임점장 급여 중 본부로 이관되는 금액(이 기간)
   const fixed = (staff.fullpay + staff.nfull * LC.LEAVE_PER_FT + staff.nfull * LC.RETIRE_PER_FT) * frac - shift;
-  return { mate: payActual + est, payActual, est, actDays, estDays, bad, fixed, shift, labor: payActual + est + fixed, frac, cutIso, ratioSales, hasPay };
+  return { mate: payActual + leave + est, payActual, leave, est, actDays, estDays, bad, fixed, shift, labor: payActual + leave + est + fixed, frac, cutIso, ratioSales, hasPay };
 }
 function lcAddDay(s, n) {
   const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n);
