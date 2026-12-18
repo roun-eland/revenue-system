@@ -630,7 +630,7 @@ async function renderDashMTD(ym, myReq) {
     const p = (target / prod - 1) * 100, col = scColOf(sc), z = gbPos(0), r = gbPos((100 / PROD_CURVE.lampRed - 1) * 100);
     const pTxt = (Math.round(p) > 0 ? '+' : '') + (Math.round(p) || 0) + '%', hTxt = (Math.round(over) > 0 ? '+' : '') + won(over) + 'h';
     return `<td title="생산성 점수 ${sc.raw.toFixed(1)}% · 목표 생산성 ${won(target)}원/MH 대비 근무시간 ${pTxt} (${hTxt})">` +
-      `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px"><b style="color:${col};font-size:12.5px">${sc.shown.toFixed(0)}%</b><span style="font-size:10.5px;color:var(--muted2)">${hTxt}</span></div>` +
+      `<div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:6px"><span></span><b style="color:${col};font-size:12.5px">${sc.shown.toFixed(0)}%</b><span style="font-size:10.5px;color:var(--muted2);text-align:right">${hTxt}</span></div>` +
       `<div style="position:relative;height:7px;margin-top:2px;border-radius:5px;background:linear-gradient(to right,#d5ead9 0 ${z}%,#fbe7a6 ${z}% ${r}%,#f8cbc6 ${r}% 100%)">` +
       `<span style="position:absolute;left:${z}%;top:-2px;width:2px;height:11px;margin-left:-1px;background:#6b6f76"></span>` +
       `<span style="position:absolute;left:${Math.max(4, Math.min(96, gbPos(p)))}%;top:-2px;width:11px;height:11px;margin-left:-5.5px;border-radius:50%;background:${col};border:2px solid #fff;box-shadow:0 0 0 1px #d9dbe0;box-sizing:border-box"></span></div></td>`;
