@@ -556,7 +556,7 @@ function renderBrand(C) {
   const hasWhy = t !== 'total';                       // 수정 이유 열 (합계는 고칠 수 없다)
   const canFix = hasWhy && t !== 'special';          // 매장·안분비는 고친 값을 pnl_override 에 저장, 특이비용은 기존 직접 입력(pnl_adjust)
   const ovs = (S.ov || {})[t] || {};
-  const cw = hasWhy ? [240, 125, 56, 180] : [300, 140, 72, 0];   // 이유 열이 있으면 좁은 화면에서도 가로 스크롤 없이 보이게 줄인다
+  const cw = hasWhy ? [235, 123, 62, 150] : [300, 140, 72, 0];   // 이유 열이 있으면 좁은 화면에서도 가로 스크롤 없이 보이게 줄인다
   const W = cw[0] + 2 * (cw[1] + cw[2]) + cw[3];
   let h = `<table class="pnl" style="width:${W}px;min-width:${W}px"><colgroup><col style="width:${cw[0]}px"><col style="width:${cw[1]}px"><col style="width:${cw[2]}px"><col style="width:${cw[1]}px"><col style="width:${cw[2]}px">${hasWhy ? `<col style="width:${cw[3]}px">` : ''}</colgroup>` +
     `<thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상</th><th class="num">예상실적</th><th class="num">비율</th><th class="num">${esc(name)}</th><th class="num">비율</th>${hasWhy ? '<th>수정 이유</th>' : ''}</tr></thead><tbody>`;
