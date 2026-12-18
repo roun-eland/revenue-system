@@ -397,20 +397,41 @@ function setupSeasonControls() {
   $('#seasonEndMonth').addEventListener('change', saveSeasonRange);
 }
 
+// 안 보이는 탭의 데이터는 그 탭을 처음 열 때 읽는다 (2026-12-18 속도 개선). 시즌을 바꾸면 초기화해서 다시 읽는다.
+// 아래 로더들은 화면(DOM)만 채우고 다른 화면이 쓰는 state를 만들지 않는 것을 확인하고 옮겼다(state를 만드는 loadDashboard는 처음에 그대로 읽는다).
+// 시즌 설계(season-pilot) 하위 탭과 시장 데이터는 원래부터 누를 때 읽으므로 여기 넣지 않는다.
+const LAZY_VIEWS = {
+  'design:target-cost': () => [loadTargetForm(), loadTargetCostLog()],
+  'design:bom': () => [loadRecipeLog()],
+  'design:menu-consumption': () => [loadMenuConsumptionView()],
+  'produce': () => [loadProduceMonitoring()],
+  'data:usage': () => [loadUsageView()],
+  'data:sales': () => [loadSalesView()],
+};
+const lazyLoaded = new Set();
+function ensureViewLoaded(key) {
+  if (!LAZY_VIEWS[key] || lazyLoaded.has(key) || !state.currentSeasonId) return;
+  lazyLoaded.add(key);
+  Promise.all(LAZY_VIEWS[key]()).catch(e => { lazyLoaded.delete(key); console.error(key + ' 화면 불러오기 실패', e); });
+}
+function loadVisibleView() {
+  const tab = document.querySelector('.tab-btn.is-active')?.dataset.tab;
+  const sub = id => document.querySelector(`#${id} .pivot-tab-btn.is-on`)?.dataset.subtab;
+  if (tab === 'produce') ensureViewLoaded('produce');
+  else if (tab === 'season-design') ensureViewLoaded('design:' + sub('tab-season-design'));
+  else if (tab === 'data-group') ensureViewLoaded('data:' + sub('tab-data-group'));
+}
+// 탭·하위 탭 버튼을 누른 뒤(각 버튼의 기존 처리가 끝난 다음) 보이게 된 화면을 읽는다
+document.addEventListener('click', e => { if (e.target.closest?.('.tab-btn, .pivot-tab-btn')) setTimeout(loadVisibleView, 0); });
+
 async function loadAllForCurrentSeason() {
+  lazyLoaded.clear();
   loadStoreDash(); // 기본 탭(매장 대시보드) — 시즌 무관·실측 전용이라 병렬로 먼저 그린다
   await loadDashboard(); // loadTargetForm/renderTargetCostTab이 state.categorySummary를 읽으므로 먼저 끝나야 함
   renderTargetCostTab();
-  await Promise.all([
-    loadTargetForm(),
-    loadTargetCostLog(),
-    loadUsageView(),
-    loadSalesView(),
-    loadMenuConsumptionView(),
-    loadProduceMonitoring(),
-    loadSeasonPilotView(),
-  ]);
-  await loadRecipeLog();
+  loadVisibleView(); // 지금 열려 있는 탭만 읽는다
+  // 시즌 설계 하위 탭은 누를 때 읽지만, 그 화면을 연 채 시즌을 바꾸면 여기서 다시 읽는다
+  if (document.querySelector('.tab-btn.is-active')?.dataset.tab === 'season-design' && document.querySelector('#tab-season-design .pivot-tab-btn.is-on')?.dataset.subtab === 'season-pilot') loadSeasonPilotView();
 }
 
 // ---------- Tab navigation ----------
