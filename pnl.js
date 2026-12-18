@@ -103,7 +103,8 @@ async function loadMonths() {
   const sel = $('plMonth');
   sel.innerHTML = S.months.map(m => `<option value="${m}">${m.slice(0, 4)}년 ${+m.slice(5)}월</option>`).join('');
   if (!S.months.length) { setMsg('2026년 11월 이후 발행된 확정 매출예측이 없습니다.', true); return; }
-  sel.value = S.months.includes('2026-11') ? '2026-11' : S.months[S.months.length - 1];
+  const now = new Date(), cur = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  sel.value = S.months.filter(m => m <= cur).pop() || S.months[0];   // 처음 열면 당월 (당월 예측이 아직 없으면 그 전 최근 월)
   await loadMonth(sel.value);
 }
 
