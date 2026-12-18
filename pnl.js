@@ -23,7 +23,7 @@ const sname = c => ((OT_DATA[c] && OT_DATA[c].name) || c).replace(/\s*\(신규\)
 const shiftYm = (ym, n) => { const [y, m] = ym.split('-').map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; };
 const lastDay = ym => { const [y, m] = ym.split('-').map(Number); return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; };
 
-const S = { sub: null, ym: null, tab: 'est', sub2: 'brand', mode: 'l1', scope: 'all', unit: 'mm', act: {}, acScope: 'sheet', gl: {}, glLeaves: new Set(), glHidden: new Set(), storeInfo: [], storeByCc: {}, pick: null, folded: new Set(), months: [], D: null, adj: [], fc: { amt: {}, plan: {} }, F: null, fb: null };
+const S = { sub: null, ym: null, tab: 'est', sub2: 'brand', target: 'total', mode: 'l1', scope: 'all', unit: 'mm', act: {}, acScope: 'sheet', gl: {}, glLeaves: new Set(), glHidden: new Set(), storeInfo: [], storeByCc: {}, pick: null, folded: new Set(), months: [], D: null, adj: [], fc: { amt: {}, plan: {} }, F: null, fb: null };
 
 // ---------- 시작 ----------
 async function init() {
@@ -48,6 +48,7 @@ async function init() {
   document.querySelectorAll('#plMode button').forEach(b => { b.onclick = () => { S.mode = b.dataset.mode; renderAll(); }; });
   document.querySelectorAll('#plScope button').forEach(b => { b.onclick = () => { S.scope = b.dataset.scope; renderAll(); }; });
   $('plPick').onchange = () => { S.pick = $('plPick').value; renderAll(); };
+  $('brTarget').onchange = () => { S.target = $('brTarget').value; renderAll(); };
   $('plMonth').onchange = () => loadMonth($('plMonth').value);
   $('acScope').onchange = () => { S.acScope = $('acScope').value; S.actScrolled = false; renderAll(); if (S.tab === 'actual') showTab('actual'); };
   $('upFile').onchange = () => glChoose($('upFile').files[0]);
@@ -79,7 +80,7 @@ function showTab(t) {
   $('plSub').hidden = !est;
   document.querySelectorAll('#plSub button').forEach(b => b.classList.toggle('on', b.dataset.sub === S.sub2));
   $('view-brand').hidden = !brand;
-  $('view-store').hidden = !brand;
+  $('view-store').hidden = !(brand && S.target === 'all');
   $('view-fcst').hidden = !fcst;
   $('view-fb').hidden = S.tab !== 'fb';
   $('view-submit').hidden = S.tab !== 'submit';
@@ -87,7 +88,7 @@ function showTab(t) {
   $('view-upload').hidden = S.tab !== 'upload';
   $('acScopeWrap').hidden = S.tab !== 'actual';
   $('plMode').hidden = !(brand || S.tab === 'actual');   // 매장 예상·피드백 등은 주요 계정 고정
-  $('plScope').hidden = !(est || S.tab === 'fb');
+  $('plScope').hidden = !(fcst || S.tab === 'fb');
   $('plNotesCard').hidden = !(brand || S.tab === 'actual');
   $('adjCard').hidden = !brand || !S.planner;
   renderAll();
@@ -409,7 +410,7 @@ const rowCls = a => `l${a.level}${a.children.length || a.calc ? ' sub' : ' lf'}$
 function renderAll() {
   document.querySelectorAll('#plMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
   document.querySelectorAll('#plScope button').forEach(b => b.classList.toggle('on', b.dataset.scope === S.scope));
-  $('plPickWrap').hidden = !((S.tab === 'est' || S.tab === 'fb') && S.scope === 'one');
+  $('plPickWrap').hidden = !(((S.tab === 'est' && S.sub2 === 'fcst') || S.tab === 'fb') && S.scope === 'one');
   if (!S.D) return;
   const C = computeAll();
   otHideOptions($('adjScope'), c => c !== 'brand' && otHidden(c, S.ym, !!(C.store[c] && Math.round(C.store[c].sales))));
@@ -462,17 +463,50 @@ async function saveSpecial(a, text) {
   renderAll();
 }
 
+// 브랜드 예상 (2026-12-18 개편): 왼쪽 '예상실적'(브랜드 전체) | 오른쪽 '선택 대상'(매장 합계·매장·브랜드/법인 안분비·특이비용).
+// '전체 매장 나열'을 고르면 매장별 손익 표(view-store)를 보여 준다. 매장·합계를 고르면 영업이익 밑에 안분비를 빼고 '안분 후 영업이익'을 보여 준다
+// (왼쪽 예상실적 열의 영업이익은 이미 안분 후 값).
+function allocLeaves(kind) {
+  const E = S.D && S.D.est, out = {};
+  if (E) for (const [lf, v] of Object.entries(kind === 'corp' ? E.corpAvg : E.brandLast)) out[lf] = (out[lf] || 0) + v;
+  if (kind === 'brand') { const snr = snrHqTotal(); if (snr) out[PNL_ID.pay_ft] = (out[PNL_ID.pay_ft] || 0) + snr; }
+  return out;
+}
+function brandTargetList(vs) {
+  return [['total', '매장 합계'], ['all', '전체 매장 나열'], ...vs.map(c => [c, sname(c)]), ['abr', '브랜드 안분비'], ['acorp', '법인 안분비'], ['special', '특이비용(본부)']];
+}
 function renderBrand(C) {
-  const cols = [['예상실적', C.brand], ['매장', C.total], ['안분비', C.alloc], ['특이비용', C.special]];
-  const W = 260 + cols.length * (124 + 64);
-  let h = `<table class="pnl" style="width:100%;min-width:${W}px"><colgroup><col style="width:260px">${cols.map(() => '<col style="width:124px"><col style="width:64px">').join('')}</colgroup><thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상</th>` +
-    cols.map(([n]) => `<th class="num">${n}</th><th class="num">비율</th>`).join('') + '</tr></thead><tbody>';
+  const vs = visStores(), list = brandTargetList(vs), sel = $('brTarget'), sig = list.map(x => x.join(':')).join('|');
+  if (sel.dataset.sig !== sig) { sel.innerHTML = list.map(([v, n]) => `<option value="${v}">${esc(n)}</option>`).join(''); sel.dataset.sig = sig; }
+  if (!list.some(x => x[0] === S.target)) S.target = 'total';
+  sel.value = S.target;
+  const all = S.target === 'all';
+  $('view-store').hidden = !(S.tab === 'est' && S.sub2 === 'brand' && all);
+  $('brandTable').hidden = all;
+  if (all) return;
+  const t = S.target, isStore = t === 'total' || vs.includes(t);
+  const M = t === 'total' ? C.total : t === 'abr' ? evalTree(allocLeaves('brand')) : t === 'acorp' ? evalTree(allocLeaves('corp')) : t === 'special' ? C.special : C.store[t];
+  const name = list.find(x => x[0] === t)[1];
+  const base = isStore ? M.sales : C.brand.sales;   // 안분비·특이비용 열의 비율은 브랜드 매출 대비
+  const W = 300 + 2 * (140 + 72);
+  let h = `<table class="pnl" style="width:${W}px;min-width:${W}px"><colgroup><col style="width:300px"><col style="width:140px"><col style="width:72px"><col style="width:140px"><col style="width:72px"></colgroup>` +
+    `<thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상</th><th class="num">예상실적</th><th class="num">비율</th><th class="num">${esc(name)}</th><th class="num">비율</th></tr></thead><tbody>`;
   for (const a of visibleRows(S.mode)) {
-    const ed = editable(a, S.mode);
-    h += `<tr class="${rowCls(a)}">${labelCell(a, S.mode)}` + cols.map(([n, M]) => {
-      const cell = S.planner && ed && n === '특이비용';   // 표에서 직접 입력은 기획자만
-      return `<td class="num${cell ? ' ed' : ''}"${cell ? ` data-ed="${a.code}" title="눌러서 직접 입력 (Enter 저장, Esc 취소)"` : ''}>${nf(M[a.code])}</td><td class="num r">${a.code === 'gross' ? '' : pf(M[a.code], M.sales)}</td>`;   // 외형매출 줄은 비율 칸 비움 (비율 기준은 매출액 = 외형 ÷ 1.1)
-    }).join('') + '</tr>';
+    const ed = S.planner && t === 'special' && editable(a, S.mode);
+    h += `<tr class="${rowCls(a)}">${labelCell(a, S.mode, isStore && a.id === 'op' ? 'op_ex' : null)}` +
+      `<td class="num">${nf(C.brand[a.code])}</td><td class="num r">${a.code === 'gross' ? '' : pf(C.brand[a.code], C.brand.sales)}</td>` +
+      `<td class="num${ed ? ' ed' : ''}"${ed ? ` data-ed="${a.code}" title="눌러서 직접 입력 (Enter 저장, Esc 취소)"` : ''}>${nf(M[a.code])}</td><td class="num r">${a.code === 'gross' ? '' : pf(M[a.code], base)}</td></tr>`;
+  }
+  const AL = estAllocTotals(), totNet = C.total.sales || 0;
+  if (isStore && !S.folded.has('op_ex')) {
+    const allocOf = kind => AL && totNet ? -(AL[kind] * (M.sales || 0) / totNet) : null;
+    for (const [n, kind] of [['브랜드 안분비', 'brand'], ['법인 안분비', 'corp']]) {
+      const v = allocOf(kind);
+      h += `<tr class="l1 lf ex"><td class="nm" style="padding-left:20px"><span class="car"></span>${n} <span class="pend">${AL ? (t === 'total' ? '전체' : '매출 비례 안분') : '데이터 대기'}</span></td><td class="num"></td><td class="num r"></td>` +
+        (v == null ? '<td class="num"><span class="z">-</span></td><td class="num r"></td>' : `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`) + '</tr>';
+    }
+    const after = M.op + (allocOf('brand') || 0) + (allocOf('corp') || 0);
+    h += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td><td class="num">${nf(C.brand.op)}</td><td class="num r">${pf(C.brand.op, C.brand.sales)}</td><td class="num">${nf(after)}</td><td class="num r">${pf(after, M.sales)}</td></tr>`;
   }
   $('brandTable').innerHTML = h + '</tbody></table>';
 }
@@ -480,7 +514,7 @@ function renderBrand(C) {
 // 월별 실적 추이 — 받은 실적(백만원) + 선택한 월의 예상실적 열. 금액 / 매출 대비 % 전환
 const ymLabel = ym => `${ym.slice(2, 4)}년${+ym.slice(5)}월`;
 function renderStore(C) {
-  const one = S.scope === 'one';
+  const one = false;   // 매장별 손익 표는 '전체 매장 나열'로만 쓴다(매장 하나는 브랜드 예상의 선택 대상에서 본다)
   const vs = visStores();
   if (!vs.includes(S.pick)) S.pick = vs[0];
   const pickSel = $('plPick');

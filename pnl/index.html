@@ -65,14 +65,15 @@
 
     <section id="view-brand" class="view">
       <h2>브랜드 예상실적</h2>
-      <p class="view-sub">예상실적 = 매장(매장별 예상 손익 합계) + 안분비(브랜드·법인) + 특이비용. 비율은 매출액(외형매출 ÷ 1.1, 부가세 제외) 대비입니다. 계정 이름을 누르면 하위 계정이 접히고 펴집니다. 주요·전체 계정 보기에서는 특이비용 칸(점선 테두리)을 눌러 바로 입력할 수 있습니다.</p>
+      <p class="view-sub">왼쪽은 브랜드 전체 예상실적(매장 합계 + 안분비 + 특이비용), 오른쪽은 고른 대상입니다. 비율은 매출액(외형매출 ÷ 1.1, 부가세 제외) 대비이고, 안분비·특이비용 열의 비율은 브랜드 매출액 대비입니다. 왼쪽 영업이익은 안분비를 뺀 값이며, 매장·매장 합계를 고르면 오른쪽에 안분비를 뺀 "안분 후 영업이익"이 함께 나옵니다.</p>
+      <div class="adjform" style="margin-bottom:10px"><label class="fld" style="min-width:260px">선택 대상<select id="brTarget"></select></label></div>
       <div class="pnlwrap" id="brandTable"></div>
-      <p class="dnote">매장별 특이비용은 매장 열에 이미 들어 있고, 여기 특이비용 열은 브랜드(본부)로 입력한 금액입니다.</p>
+      <p class="dnote">매장별 특이비용은 각 매장 값에 이미 들어 있고, "특이비용(본부)"는 브랜드(본부)로 입력한 금액입니다. 기획자는 그 열의 칸을 눌러 직접 고칠 수 있습니다.</p>
     </section>
 
     <section id="view-store" class="view" hidden>
       <h2>매장별 예상 손익</h2>
-      <p class="view-sub">주요 계정만 보여줍니다. "전체 매장"은 맨 앞 열이 합계이고, "매장 선택"은 고른 매장 하나만 보여줍니다. 영업이익 줄을 누르면 아래 브랜드·법인 안분비가 접히고 펴집니다 (매출 비례로 나눠 안분 후 영업이익에 반영).</p>
+      <p class="view-sub">주요 계정만 보여줍니다. 맨 앞 열은 매장 합계이고, 영업이익 줄을 누르면 안분비를 접고 펼칩니다.</p>
       <div class="pnlwrap" id="storeTable"></div>
     </section>
 
@@ -161,6 +162,6 @@
 <script src="../pnl-accounts.js?v=202611041000"></script>
 <script src="../pnl-gl.js?v=202612042300"></script>
 <script src="../pnl-est.js?v=202611041700"></script>
-<script src="../pnl.js?v=202612182200"></script>
+<script src="../pnl.js?v=202612182300"></script>
 </body>
 </html>
