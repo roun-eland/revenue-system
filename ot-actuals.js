@@ -634,10 +634,14 @@ async function saveRoster() {
     const keep = new Set(rows.map(r => r.store_code + '|' + r.grade));
     for (const p of prev || []) if (!keep.has(p.store_code + '|' + p.grade))
       await sb.from('ot_staff_roster').delete().eq('ym', ym).eq('store_code', p.store_code).eq('grade', p.grade);
+    // 점장 이름·셀 (전사 대시보드 표시용) — 다른 직원 이름은 저장하지 않는다
+    const leads = rosterDraft.stores.filter(s => s.lead || s.cell).map(s => ({ ym, store_code: s.code, lead_name: s.lead, cell: s.cell }));
+    let leadWarn = '';
+    if (leads.length) { try { await upsertChunks('ot_store_lead', leads, 'ym,store_code'); } catch (e) { leadWarn = ' · <b>점장·셀 저장 실패</b>: ' + e.message; } }
     await loadRoster();
     const n = rosterDraft.stores.length;
     rosterDraft = null; $('acRosterPreview').innerHTML = ''; btn.hidden = true;
-    report('acRosterMsg', 'ok', `저장됨: <b>${ym.replace('-', '년 ')}월</b>부터 ${n}개 매장 직급별 인원 — 계획 시뮬레이션·전사 대시보드에 반영됩니다 · 성명·전화번호는 저장되지 않았습니다`);
+    report('acRosterMsg', 'ok', `저장됨: <b>${ym.replace('-', '년 ')}월</b>부터 ${n}개 매장 직급별 인원 — 계획 시뮬레이션·전사 대시보드에 반영됩니다 · 성명·전화번호는 저장되지 않았습니다${leadWarn}`);
     if (planBuilt) { loadStaff(sel.value); render(); }
     renderDash();
   } catch (e) { report('acRosterMsg', 'err', '실패: ' + e.message); }

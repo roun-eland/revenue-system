@@ -32,7 +32,8 @@ function parseRoster(rows, validCodes, opts) {
   if (hi < 0) { out.errors.push("헤더(매장코드·매장명)를 찾지 못했습니다 — '맨파워 현황' 원본인지 확인해주세요."); return out; }
   const hdr = rows[hi].map(norm);
   const cCode = hdr.indexOf('매장코드'), cName = hdr.indexOf('매장명');
-  const cSenior = hdr.indexOf('선임점장'), cCnt = hdr.indexOf('인원수');
+  const cSenior = hdr.indexOf('선임점장'), cCnt = hdr.indexOf('인원수'), cSeq = hdr.indexOf('연번');
+  let curCell = null;   // '1셀' 은 병합 칸이라 첫 행에만 값이 있다
   const cLead = hdr.findIndex((c, i) => c === '점장' && i > Math.max(cName, cCnt));
   if (cLead < 0) { out.errors.push("'점장' 열을 찾지 못했습니다."); return out; }
   // 2) 직급 열: 점장 열 + 그 오른쪽으로 '전화'가 나오기 전까지(FOH·BOH 양쪽에 같은 직급이 반복됨)
@@ -53,6 +54,7 @@ function parseRoster(rows, validCodes, opts) {
   const seen = new Set();
   for (let r = hi + 1; r < rows.length; r++) {
     const row = rows[r];
+    if (cSeq >= 0) { const m = /(\d+)\s*셀/.exec(String(row[cSeq] == null ? '' : row[cSeq])); if (m) curCell = +m[1]; }
     const rawName = String(row[cName] == null ? '' : row[cName]).trim();
     if (!rawName) continue;
     let code = rosterNormCode(row[cCode]), fix = null;
@@ -88,7 +90,7 @@ function parseRoster(rows, validCodes, opts) {
     }
     const seniorNames = cSenior >= 0 ? rosterSplitNames(row[cSenior]) : [];
     const cell = cCnt >= 0 ? Math.round(Number(String(row[cCnt]).replace(/,/g, ''))) : NaN;
-    parsed.push({ code, name: rawName, counts, total, side: cBoh >= 0 ? side : null, names, seniorNames, people, headcountCell: isFinite(cell) ? cell : null, warnings: fix ? [fix] : [] });
+    parsed.push({ code, name: rawName, lead: (names['점장'] || [])[0] || null, cell: curCell, counts, total, side: cBoh >= 0 ? side : null, names, seniorNames, people, headcountCell: isFinite(cell) ? cell : null, warnings: fix ? [fix] : [] });
   }
   if (!parsed.length) { out.errors.push('매장 행을 찾지 못했습니다.'); return out; }
 

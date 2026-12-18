@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" media="print" onload="this.media='all'">
 <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap"></noscript>
-<link rel="stylesheet" href="../ot.css?v=202611032300">
+<link rel="stylesheet" href="../ot.css?v=202612184100">
 <link rel="stylesheet" href="../nav.css?v=202610211230">
 <style>#bootLoad{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:12px;background:#fff;color:#666;font:14px/1.4 "Malgun Gothic",sans-serif}#bootLoad i{width:20px;height:20px;border:3px solid #e3e3e3;border-top-color:#82dc28;border-radius:50%;animation:bootspin .8s linear infinite}@keyframes bootspin{to{transform:rotate(360deg)}}#appView:not([hidden]) ~ #bootLoad{display:none}</style>
 </head>
@@ -229,7 +229,7 @@
         </div>
         <div class="card" style="grid-column:1/-1">
           <h3 style="margin:0 0 6px">④ 정직원 맨파워 (월 1회 — 직급별 인원)</h3>
-          <p class="dnote" style="margin:0 0 10px">"로운 N월 맨파워 현황" 엑셀 그대로. 매장별로 직급(점장·GM·매니저·캡틴·헤드·ST·HIT)에 적힌 인원수만 읽고, <b>이름·전화번호는 저장하지 않습니다</b>. 선택한 월부터 다음 업로드 전까지 계획 시뮬레이션의 정직원 구성과 전사 인건비 계산에 이어서 적용되며, 급여는 기준정보의 직급별 단가(+점장수당 등 직책수당)로 계산됩니다. 점장 칸이 선임점장 본인이면 선임점장 단가, 한 사람이 여러 매장 점장으로 적혀 있으면 인원수 칸 기준으로 한 곳에만 반영합니다.</p>
+          <p class="dnote" style="margin:0 0 10px">"로운 N월 맨파워 현황" 엑셀 그대로. 이름은 점장만 저장합니다(대시보드 표시용, 셀 구분 포함). 매장별로 직급(점장·GM·매니저·캡틴·헤드·ST·HIT)에 적힌 인원수만 읽고, <b>이름·전화번호는 저장하지 않습니다</b>. 선택한 월부터 다음 업로드 전까지 계획 시뮬레이션의 정직원 구성과 전사 인건비 계산에 이어서 적용되며, 급여는 기준정보의 직급별 단가(+점장수당 등 직책수당)로 계산됩니다. 점장 칸이 선임점장 본인이면 선임점장 단가, 한 사람이 여러 매장 점장으로 적혀 있으면 인원수 칸 기준으로 한 곳에만 반영합니다.</p>
           <div class="plan-actions" style="margin:0 0 10px">
             <label class="fld" style="min-width:150px">적용 시작월<select id="acRosterYm"></select></label>
           </div>
@@ -309,11 +309,11 @@
 <script src="../export-tables.js?v=202610021415"></script>
 <script src="../ot-seed.js?v=202612183500"></script>
 <script src="../ot-std.js?v=202610281800"></script>
-<script src="../ot-roster.js?v=202611051000"></script>
+<script src="../ot-roster.js?v=202612184100"></script>
 <script src="../labor-calc.js?v=202612183900"></script>
 <script src="../vendor/chart.umd.min.js"></script>
-<script src="../ot.js?v=202612184000"></script>
-<script src="../ot-actuals.js?v=202612183900"></script>
+<script src="../ot.js?v=202612184100"></script>
+<script src="../ot-actuals.js?v=202612184100"></script>
 <script src="../ot-charts.js?v=202612181500"></script>
 <script src="../presched.js?v=202612181300"></script>
 </body>

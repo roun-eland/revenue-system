@@ -26,6 +26,9 @@ let gradeAllow = null;
 let staffCnt = {};
 let staffSrcYm = null; // 지금 입력칸에 채워진 구성의 출처 맨파워 월(없으면 null = 8월 실측 기본값)
 
+// 점장·셀 — 그 달 이하에서 가장 최근에 올린 맨파워 기준
+let STORE_LEAD = [];
+const leadOf = (code, ym) => STORE_LEAD.filter(r => r.store_code === code && r.ym <= ym).pop() || {};
 // ---------- 정직원 맨파워 (월별·매장별·직급별 인원, ot_staff_roster) ----------
 // 올린 달부터 다음 업로드 전까지 이어서 적용 — 조회월 이하의 가장 최근 맨파워를 쓰고, 없으면 8월 실측 시드(OT_STAFF0).
 let ROSTER = {}; // ym -> { 매장코드 -> { 직급: 인원 } }
@@ -37,6 +40,8 @@ async function loadRoster() {
     safe(sb.from('ot_staff_roster_side').select('ym,store_code,foh,boh').limit(2000)),
     safe(sb.from('ot_staff_roster').select('ym,store_code,grade,headcount').limit(5000))
   ]);
+  const lead = await safe(sb.from('ot_store_lead').select('ym,store_code,lead_name,cell').order('ym').limit(1000));   // 점장·셀 (표가 없거나 권한이 없으면 빈 값)
+  STORE_LEAD = lead.data || [];
   for (const r of side.data || []) (ROSTER_SIDE[r.ym] = ROSTER_SIDE[r.ym] || {})[r.store_code] = { foh: r.foh, boh: r.boh };
   for (const r of ros.data || []) {
     const byStore = (ROSTER[r.ym] = ROSTER[r.ym] || {});
@@ -619,7 +624,7 @@ async function renderDashMTD(ym, myReq) {
   const rbOf = v => v > LABOR_CAP * 100 ? 'c' : v <= 24 ? 'g' : v <= 28 ? 'w' : 'c', scColOf = sc => !sc ? '' : sc.level === 'g' ? 'var(--good)' : sc.level === 'w' ? 'var(--warn)' : 'var(--crit)';
   // 생산성 점수 신호등 — 빨강 <90% / 초록 ≥100% / 사이 주황 (PROD_CURVE.lampRed·lampGreen)
   const lampTip = `생산성 점수 ${PROD_CURVE.lampRed}% 미만 빨강 · ${PROD_CURVE.lampGreen}% 이상 초록 · 사이 주황`;
-  const lampDot = sc => sc ? `<span title="${lampTip} (점수 ${sc.raw.toFixed(1)}%)" style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${scColOf(sc)};vertical-align:middle;margin-right:7px"></span>` : '';
+  const lampDot = sc => sc ? `<span title="${lampTip} (점수 ${sc.raw.toFixed(1)}%)" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${scColOf(sc)};vertical-align:middle;margin-right:5px"></span>` : '';
   // 1차목표 대비 (2026-12-18) — 목표 생산성(곡선)에서 필요한 시간 대비 실제 근무시간이 몇 % 많은지 + 그 시간.
   //   막대: −20% ~ +30%, 세로선 = 목표(0%). 구간 색은 점수 신호등과 같다(점수 100% 이상 = 초과 0% 이하 초록, 90% 미만 = 약 +11% 초과 빨강).
   const GB_MIN = -20, GB_MAX = 30, gbPos = p => (Math.max(GB_MIN, Math.min(GB_MAX, p)) - GB_MIN) / (GB_MAX - GB_MIN) * 100;
@@ -627,15 +632,15 @@ async function renderDashMTD(ym, myReq) {
     if (!sc || !(prod > 0) || !(target > 0)) return '<td>-</td>';
     const p = (target / prod - 1) * 100, col = scColOf(sc), z = gbPos(0), r = gbPos((100 / PROD_CURVE.lampRed - 1) * 100);
     const pTxt = (Math.round(p) > 0 ? '+' : '') + (Math.round(p) || 0) + '%', hTxt = (Math.round(over) > 0 ? '+' : '') + won(over) + 'h';
-    return `<td title="목표 생산성 ${won(target)}원/MH 대비 근무시간 ${pTxt} (${hTxt})" style="min-width:130px">` +
-      `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px"><b style="color:${col};font-size:14px">${pTxt}</b><span style="font-size:11px;color:var(--muted2)">${hTxt}</span></div>` +
-      `<div style="position:relative;height:10px;margin-top:4px;border-radius:5px;background:linear-gradient(to right,#d5ead9 0 ${z}%,#fbe7a6 ${z}% ${r}%,#f8cbc6 ${r}% 100%)">` +
-      `<span style="position:absolute;left:${z}%;top:-3px;width:2px;height:16px;margin-left:-1px;background:#6b6f76"></span>` +
-      `<span style="position:absolute;left:${Math.max(4, Math.min(96, gbPos(p)))}%;top:-2px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:${col};border:2px solid #fff;box-shadow:0 0 0 1px #d9dbe0;box-sizing:border-box"></span></div></td>`;
+    return `<td title="목표 생산성 ${won(target)}원/MH 대비 근무시간 ${pTxt} (${hTxt})">` +
+      `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px"><b style="color:${col};font-size:12.5px">${pTxt}</b><span style="font-size:10.5px;color:var(--muted2)">${hTxt}</span></div>` +
+      `<div style="position:relative;height:7px;margin-top:2px;border-radius:5px;background:linear-gradient(to right,#d5ead9 0 ${z}%,#fbe7a6 ${z}% ${r}%,#f8cbc6 ${r}% 100%)">` +
+      `<span style="position:absolute;left:${z}%;top:-2px;width:2px;height:11px;margin-left:-1px;background:#6b6f76"></span>` +
+      `<span style="position:absolute;left:${Math.max(4, Math.min(96, gbPos(p)))}%;top:-2px;width:11px;height:11px;margin-left:-5.5px;border-radius:50%;background:${col};border:2px solid #fff;box-shadow:0 0 0 1px #d9dbe0;box-sizing:border-box"></span></div></td>`;
   };
-  let html = '<table class="mtd"><colgroup><col style="width:11%"><col style="width:6.5%"><col style="width:7%"><col style="width:7%"><col style="width:9%"><col style="width:11.5%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:9%"><col style="width:7%"><col style="width:13%"></colgroup>' +
-    '<thead><tr><th>매장</th><th>누적<br>매출(억)</th><th title="매장 달성 가능 목표 — 잘 관리하는 매장이 그 매출에서 해낸 수준(일평균 매출 기준). 매장 칸에 마우스를 올리면 브랜드 최종 경영목표도 보입니다">달성목표<br>생산성</th><th>누적<br>생산성</th><th title="점 색 = 신호등: 생산성 점수 90% 미만 빨강 · 100% 이상 초록 · 사이 주황">생산성<br>점수</th><th title="목표 생산성에서 필요한 근무시간 대비 실제 근무시간이 몇 % 많은지(시간). 왼쪽(초록)일수록 좋음, 세로선 = 목표">1차목표<br>대비</th><th>누적<br>인건비율</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 정직원(관리자). 이번 달 누적">관리자<br>OT</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 메이트. 이번 달 누적">메이트<br>OT</th><th>메이트<br>초과시간</th><th title="그 매장이 목표생산성(100%)을 달성했을 때의 인건비율">목표<br>인건비율</th><th style="text-align:left" title="어느 요일유형·시간대 구간에서 시간을 더 쓰는지(월 기준 시간). 피어(같은 매출대 3개점) 대비를 먼저, 2개가 안 되면 목표(곡선) 대비로 채움, 가장 큰 1가지. 월 10시간 미만은 표시하지 않음">조치할 것</th></tr></thead><tbody>';
-  html += `<tr style="background:var(--surface-1);font-weight:700"><td title="브랜드 합계 — 인건비율에는 본부 인건비 안분액 포함">로운 <span style="font-size:11px;font-weight:400;color:var(--muted2)">브랜드</span></td><td>${(tSales / 1e8).toFixed(2)}</td>` +
+  let html = '<table class="mtd"><colgroup><col style="width:10%"><col style="width:5.5%"><col style="width:3.5%"><col style="width:6%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:7.5%"><col style="width:10.5%"><col style="width:6.5%"><col style="width:5%"><col style="width:5%"><col style="width:8%"><col style="width:6%"><col style="width:13.5%"></colgroup>' +
+    '<thead><tr><th>매장</th><th>점장</th><th>셀</th><th>누적<br>매출(억)</th><th title="매장 달성 가능 목표 — 잘 관리하는 매장이 그 매출에서 해낸 수준(일평균 매출 기준). 매장 칸에 마우스를 올리면 브랜드 최종 경영목표도 보입니다">달성목표<br>생산성</th><th>누적<br>생산성</th><th title="점 색 = 신호등: 생산성 점수 90% 미만 빨강 · 100% 이상 초록 · 사이 주황">생산성<br>점수</th><th title="목표 생산성에서 필요한 근무시간 대비 실제 근무시간이 몇 % 많은지(시간). 왼쪽(초록)일수록 좋음, 세로선 = 목표">1차목표<br>대비</th><th>누적<br>인건비율</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 정직원(관리자). 이번 달 누적">관리자<br>OT</th><th title="출퇴근 기록부의 근무시간 외 추가근무(OT, over time) — 메이트. 이번 달 누적">메이트<br>OT</th><th>메이트<br>초과시간</th><th title="그 매장이 목표생산성(100%)을 달성했을 때의 인건비율">목표<br>인건비율</th><th style="text-align:left" title="어느 요일유형·시간대 구간에서 시간을 더 쓰는지(월 기준 시간). 피어(같은 매출대 3개점) 대비를 먼저, 2개가 안 되면 목표(곡선) 대비로 채움, 가장 큰 1가지. 월 10시간 미만은 표시하지 않음">조치할 것</th></tr></thead><tbody>';
+  html += `<tr style="background:var(--surface-1);font-weight:700"><td title="브랜드 합계 — 인건비율에는 본부 인건비 안분액 포함">로운 <span style="font-size:11px;font-weight:400;color:var(--muted2)">브랜드</span></td><td></td><td></td><td>${(tSales / 1e8).toFixed(2)}</td>` +
     `<td>${bTargetProd != null ? won(bTargetProd) : '-'}</td><td><b>${won(tSales / tMH)}</b></td><td>${lampDot(bSc)}${bSc ? `<b style="color:${scColOf(bSc)}">${bSc.shown.toFixed(0)}%</b>` : '-'}</td>` +
     goalBar(tSales / tMH, bTargetProd, bOver, bSc) +
     `<td><span class="band ${rbOf(ratioTot)}">${ratioTot.toFixed(1)}%</span></td>` +
@@ -655,7 +660,7 @@ async function renderDashMTD(ym, myReq) {
       (r.badPeriods.length ? ` · 급여대장 시간이 출퇴근 기록과 ±20% 넘게 다른 구간(계산엔 급여대장 그대로 사용): ${r.badPeriods.join(', ')}` : '');
     const adjFlag = r.adjH ? ` <span style="color:var(--muted2);font-size:11px" title="${adjEsc(r.adjNote || '특이값')} — 보정시간 ${r.adjH > 0 ? '+' : ''}${Math.round(r.adjH)}h(월 환산 누적)">보정 ${r.adjH > 0 ? '+' : ''}${Math.round(r.adjH)}h</span>` : '';
     const flag = (r.estDays ? ' <span style="color:var(--crit);font-size:11px">급여 추정</span>' : r.badPeriods.length ? ' <span style="color:var(--warn);font-size:11px">시간차 확인</span>' : '') + adjFlag;
-    html += `<tr class="rowlink" data-code="${r.code}"><td title="${basis}">${r.name}${flag}</td><td>${(r.sales / 1e8).toFixed(2)}</td>` +
+    html += `<tr class="rowlink" data-code="${r.code}"><td title="${basis}">${r.name}${flag}</td><td>${adjEsc(leadOf(r.code, ym).lead_name || '-')}</td><td>${leadOf(r.code, ym).cell ? leadOf(r.code, ym).cell + '셀' : '-'}</td><td>${(r.sales / 1e8).toFixed(2)}</td>` +
       `<td title="브랜드 최종 경영목표 ${won(prodMgmtAt(r.dailyX))}원/MH (참고)">${r.targetProd != null ? won(r.targetProd) : '-'}</td><td><b>${won(r.prod)}</b></td><td>${lampDot(sc)}${scTxt}</td>` +
       goalBar(r.prod, r.targetProd, r.over, sc) +
       `<td><span class="band ${rb}"${capMark}>${r.ratio.toFixed(1)}%</span></td>` +
