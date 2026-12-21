@@ -49,6 +49,14 @@ const CATEGORY_ORDER = ['축산', '야채', '핫', '콜', '월남쌈', '죽', '�
 // 존 정렬 순서 — 목록에 없는 존(레시피에만 있는 프랩·와플 등)은 indexOf가 -1이라 맨 앞으로 올라오던 문제(2026-12-21): 목록 뒤로 보낸다
 const zoneRank = z => { const i = CATEGORY_ORDER.indexOf(z); return i < 0 ? 100 : i; };
 const zoneCmp = (a, b) => (zoneRank(a) - zoneRank(b)) || String(a).localeCompare(String(b), 'ko');
+// 【미배분】으로 남는 자재의 금액을 지정한 메뉴에 귀속시키는 연결표 (2026-12-21 사용자 지정, 자재코드 → 메뉴명).
+// 신메뉴가 시즌 시작일(12/8)보다 먼저 들어가 가을 레시피로 계산되는 구간(12/1~7) 등에서 메뉴 소비량 추정이 실사용보다 작아 남는 금액을 해당 메뉴 원가로 본다.
+// 대상 메뉴가 그 기간 설계표에 없으면(예: 가을만 보는 달) 연결하지 않고 그대로 미배분에 둔다.
+const LEFTOVER_MENU_MAP = {
+  '10018629': '표고버섯탕수',   // (성원냉동식품)표고채탕수(중국산)1kg
+  '20000436': '문어완자',       // 문어볼(중국)-지앤원TC
+  '10020906': '새우'            // (CJFW)냉동흰다리새우(페루,71-80)
+};
 const DASHBOARD_CATEGORIES = CATEGORY_ORDER.filter(c => c !== '드랍');
 const CATEGORY_ALIASES = {
   '축산파트': '축산', '야채파트': '야채', '핫파트': '핫', '콜파트': '콜',
@@ -5939,11 +5947,28 @@ function buildPivotAlloc(data) {
     return Math.min(1, Math.max(0, actual.get(store)?.get(r) || 0) / al);
   };
   const covered = new Set(); data.flat.flatByMenu.forEach(ings => ings.forEach((_, code) => covered.add(root(code))));
+  // 연결표(LEFTOVER_MENU_MAP): 레시피에 연결돼 있는데 메뉴 배분이 모자라 남는 금액(양수)을 지정 메뉴로 보낸다
+  const mapRoot = new Map(); // root -> menu
+  Object.entries(LEFTOVER_MENU_MAP).forEach(([code, menu]) => { if (data.designByMenu.has(menu)) mapRoot.set(root(code), menu); });
+  const extra = new Map(); // menu -> store -> root -> 금액
+  actual.forEach((m, store) => m.forEach((act, r) => {
+    const menu = mapRoot.get(r); if (!menu || !covered.has(r)) return;
+    const al = alloc.get(store)?.get(r) || 0, rem = act - (al > 0 ? Math.min(al, Math.max(0, act)) : 0);
+    if (rem < 1) return;
+    let a = extra.get(menu); if (!a) extra.set(menu, a = new Map());
+    let b = a.get(store); if (!b) a.set(store, b = new Map());
+    b.set(r, rem);
+  }));
+  const extraAmt = (menu, codes, onlyRoot) => {
+    const a = extra.get(menu); if (!a) return 0;
+    let t = 0; a.forEach((b, store) => { if (!codes.includes(store)) return; b.forEach((v, r) => { if (onlyRoot == null || onlyRoot === r) t += v; }); });
+    return t;
+  };
   const AL = {
     // 메뉴의 (상한 적용) 금액 — codes 매장들 합
     menuAmt(menu, codes) {
-      const stMap = amt0.get(menu), sh = share.get(menu); if (!stMap) return 0;
-      let tot = 0;
+      const stMap = amt0.get(menu), sh = share.get(menu), ex = extraAmt(menu, codes); if (!stMap) return ex;
+      let tot = ex;
       stMap.forEach((a, store) => {
         if (!codes.includes(store)) return;
         if (!sh) { tot += a; return; }
@@ -5953,8 +5978,8 @@ function buildPivotAlloc(data) {
       return tot;
     },
     ingAmt(menu, code, codes) {
-      const stMap = amt0.get(menu), s = share.get(menu)?.get(code); if (!stMap || !s) return 0;
-      let tot = 0; stMap.forEach((a, store) => { if (codes.includes(store)) tot += a * s * scale(store, root(code)); });
+      const stMap = amt0.get(menu), s = share.get(menu)?.get(code), ex = extraAmt(menu, codes, root(code)); if (!stMap || !s) return ex;
+      let tot = ex; stMap.forEach((a, store) => { if (codes.includes(store)) tot += a * s * scale(store, root(code)); });
       return tot;
     },
     actualTotal(codes) { let t = 0; codes.forEach(sc => actual.get(sc)?.forEach(v => { t += v; })); return t; },
@@ -5965,7 +5990,8 @@ function buildPivotAlloc(data) {
         if (!covered.has(r)) return;
         const al = alloc.get(store)?.get(r) || 0;
         const capped = al > 0 ? Math.min(al, Math.max(0, act)) : 0;
-        const rem = act - capped; if (Math.abs(rem) < 1) return;
+        let rem = act - capped; if (mapRoot.has(r) && rem >= 1) rem = 0;   // 연결표로 메뉴에 귀속된 몫은 미배분에서 뺀다
+        if (Math.abs(rem) < 1) return;
         let e = out.get(r); if (!e) out.set(r, e = new Map()); e.set(store, rem);
       }));
       return out;
