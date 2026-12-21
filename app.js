@@ -46,6 +46,9 @@ async function fetchAllRows(table, applyFilters, selectCols = '*') {
 
 const CATEGORY_ORDER = ['축산', '야채', '핫', '콜', '월남쌈', '죽', '음료', '디저트', '육수', '토핑', '소스', '드랍'];
 // 드랍은 자재사용량 조닝 태그로는 쓰지만, 대시보드 원가 비교 표에는 별도 행으로 보여주지 않음
+// 존 정렬 순서 — 목록에 없는 존(레시피에만 있는 프랩·와플 등)은 indexOf가 -1이라 맨 앞으로 올라오던 문제(2026-12-21): 목록 뒤로 보낸다
+const zoneRank = z => { const i = CATEGORY_ORDER.indexOf(z); return i < 0 ? 100 : i; };
+const zoneCmp = (a, b) => (zoneRank(a) - zoneRank(b)) || String(a).localeCompare(String(b), 'ko');
 const DASHBOARD_CATEGORIES = CATEGORY_ORDER.filter(c => c !== '드랍');
 const CATEGORY_ALIASES = {
   '축산파트': '축산', '야채파트': '야채', '핫파트': '핫', '콜파트': '콜',
@@ -1271,7 +1274,7 @@ function renderSeasonPilotTable() {
   const fmtR = r => r != null ? r.toFixed(1) + '%' : '—';
   const byZone = {};
   data.pilotRows.forEach(r => { (byZone[r.category] = byZone[r.category] || []).push(r); });
-  const zones = Object.keys(byZone).sort((a, b) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(b));
+  const zones = Object.keys(byZone).sort(zoneCmp);
 
   // "목표"열 — 시즌설계 › 목표원가에서 입력한 조닝별 목표 원가율(category_summary)을 그대로 보여준다.
   // 메뉴 단위 목표는 따로 안 두므로(목표는 조닝 단위) 메뉴 행에서는 "—"로 비워둔다.
@@ -1457,7 +1460,7 @@ function seasonPilotExportXlsx() {
   aoa.push(rowFor('【전체】', data.pilotRows, computeCostRatio(brandTarget.costPerGram, brandTarget.consumption, data.targetPrice), null));
   const byZone = {};
   data.pilotRows.forEach(r => { (byZone[r.category] = byZone[r.category] || []).push(r); });
-  const zoneOrder = Object.keys(byZone).sort((a, b) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(b));
+  const zoneOrder = Object.keys(byZone).sort(zoneCmp);
   const menuOrderByZone = {};
   zoneOrder.forEach(zone => {
     menuOrderByZone[zone] = byZone[zone].slice().sort((a, b) => (seasonPilotBrandRatio([b], data) || 0) - (seasonPilotBrandRatio([a], data) || 0));
@@ -5196,8 +5199,15 @@ async function savePivotSnapshotFromResults(seasonId, periodUnit, periodStart, p
 // designByMenu(menu_designs)에 없어도 recipe_items에 레시피가 등록된 메뉴는 존/합계 계산에서 빠지면 안 된다
 // ("메뉴별 소비액"과 같은 원칙 — 레시피 등록이 실제 메뉴 목록의 기준. 설계원가는 최초 계획일 뿐).
 // 안 그러면 그 메뉴의 실사용량이 피벗 총액/존 합계에서 조용히 빠져 원가율이 실제보다 낮게 나온다.
+// 설계표 메뉴 이름 뒤에 가격대·매장 표기((279)·(프리미엄)·(229/259/279))가 붙어 있으면, 같은 메뉴의 레시피 이름(표기 없음)과 하나로 묶는다
+const MENU_TIER_TAG_RE = /\s*\((프리미엄|[0-9/ ]+)\)\s*$/;
 function unionDesignByMenu(designByMenu, categoryByMenu) {
-  const out = new Map(designByMenu);
+  const out = new Map();
+  (designByMenu || new Map()).forEach((d, name) => {
+    const base = String(name).replace(MENU_TIER_TAG_RE, '');
+    if (base !== name && categoryByMenu && categoryByMenu.has(base) && !designByMenu.has(base)) out.set(base, { ...d, menu_name: base });
+    else out.set(name, d);
+  });
   (categoryByMenu || new Map()).forEach((category, menu) => {
     if (!menu || menu.startsWith('#') || out.has(menu)) return;
     out.set(menu, { menu_name: menu, category, cost_per_gram: null });
@@ -5561,7 +5571,7 @@ function renderPivotCompare() {
   };
   const resultByMenu = new Map(data.results.map(r => [r.menu_name, r]));
   const zonesPresent =[...new Set([...data.designByMenu.values()].map(d => d.category).filter(Boolean))]
-    .sort((a, b) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(b));
+    .sort(zoneCmp);
 
   // 모든 메뉴의 통계를 한 번만 계산해서, 전체 합계 행과 존별 행이 같은 값을 공유한다.
   const allMenuStats = [...data.designByMenu.values()].map(d => {
@@ -6108,7 +6118,7 @@ function computeSignalData(data, prevUsageByCode, effDays) {
 
   // ---- 존 ----
   const zonesPresent = [...new Set(menus.map(m => m.zone).filter(Boolean))]
-    .sort((a, b) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(b));
+    .sort(zoneCmp);
   const buildZone = (label, ms, target) => {
     let amt = 0, grams = 0, gramsCost = 0;
     ms.forEach(m => {
@@ -6236,7 +6246,7 @@ function renderSignalView() {
   H += zoneRow(b, true) + calc.zones.map(z => zoneRow(z, false)).join('') + '</tbody></table></div></div>';
 
   // ② 샐러드바 메뉴
-  const zonesAvail = [...new Set(calc.saladMenus.map(m => m.zone).filter(Boolean))].sort((a, c) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(c));
+  const zonesAvail = [...new Set(calc.saladMenus.map(m => m.zone).filter(Boolean))].sort(zoneCmp);
   const shown = calc.saladMenus.filter(m => !zf || m.zone === zf);
   const graded = shown.filter(m => !m.hold).sort((a, c) => GRADE_ORDER_DESC[a.grade] - GRADE_ORDER_DESC[c.grade] || c.monthWon - a.monthWon);
   const holds = shown.filter(m => m.hold);
@@ -6244,7 +6254,7 @@ function renderSignalView() {
     `<span class="hint">존별 절대 기준 대비(기준이 없는 존은 같은 존 메뉴 평균) · 등급 D → A 순, 같은 등급에선 월 추가비용 큰 순</span></div>` +
     `<div class="sig-filter"><label>존:</label><select id="sigZoneFilter"><option value="">전체</option>${zonesAvail.map(z => `<option value="${esc(z)}"${z === zf ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select>` +
     `<span class="pivot-d">등급 기준 — A: 소비↑·g당원가↓·원가율↓ / B: 소비↑·g당원가↓·원가율↑ / C: 소비↓·g당원가↓ 또는 소비↑·g당원가↑ / D: 소비↓·g당원가↑ · 높음/낮음 = 존별 기준 대비 (소비는 기준 이상이면 높음, g당원가·원가율은 기준 초과면 높음)</span></div>` +
-    `<div class="pivot-d" style="margin:0 0 8px">존별 기준 · 현재 존 평균(판정 가능한 메뉴 기준) — ${Object.entries(calc.zoneAvg).sort((a, c) => CATEGORY_ORDER.indexOf(a[0]) - CATEGORY_ORDER.indexOf(c[0])).map(([z, a]) => { const ab = C.saladAbs[z]; return `<b>${esc(z)}</b> ${a.n}개 · ${ab ? `<b>기준 g당 ${fmtNum(ab.cpg, 1)}원 · 인당 ${fmtNum(ab.cons, 0)}g</b> · 평균 ` : '기준 없음(평균 사용) · '}원가율 ${a.ratio.toFixed(2)}% · g당 ${fmtNum(a.cpg, 1)}원 · 인당 ${fmtNum(a.cons, 0)}g`; }).join(' &nbsp;|&nbsp; ') || '없음'}</div>` +
+    `<div class="pivot-d" style="margin:0 0 8px">존별 기준 · 현재 존 평균(판정 가능한 메뉴 기준) — ${Object.entries(calc.zoneAvg).sort((a, c) => zoneCmp(a[0], c[0])).map(([z, a]) => { const ab = C.saladAbs[z]; return `<b>${esc(z)}</b> ${a.n}개 · ${ab ? `<b>기준 g당 ${fmtNum(ab.cpg, 1)}원 · 인당 ${fmtNum(ab.cons, 0)}g</b> · 평균 ` : '기준 없음(평균 사용) · '}원가율 ${a.ratio.toFixed(2)}% · g당 ${fmtNum(a.cpg, 1)}원 · 인당 ${fmtNum(a.cons, 0)}g`; }).join(' &nbsp;|&nbsp; ') || '없음'}</div>` +
     '<div class="table-scroll"><table class="data-table sig-table"><colgroup><col style="width:230px"><col style="width:150px"><col style="width:150px"><col style="width:150px"><col style="width:60px"><col style="width:90px"><col style="width:100px"></colgroup>' +
     '<thead><tr><th>메뉴</th><th>원가율(실제 / 기준)</th><th>g당원가(실제 / 기준)</th><th>인당소비량(실제 / 기준)</th><th>등급</th><th>GAP(설계)</th><th>월예상액</th></tr></thead><tbody>';
   graded.forEach(m => {
