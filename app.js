@@ -5348,9 +5348,21 @@ async function loadPivotCompareData(explicitRange) {
   }
   return loadPivotCompareDataOne(explicitRange);
 }
+// 자재사용량은 주 단위로 올라와서 월·시즌 조회의 끝날짜(월말 등)보다 일찍 끝난다. 매출·손님을 월말까지(올라온 날까지) 가져오면
+// 분모만 커져 원가율이 낮게 나온다(2026-12: 사용액 12/14까지 · 매출 12/15까지 → 32.7%, 같은 기간이면 34.75%).
+// 조회 끝날짜를 '그 기간에 사용액이 있는 마지막 날'로 줄여 사용액·매출·손님을 같은 기간으로 맞춘다.
+async function clampRangeToUsageCoverage(range) {
+  try {
+    const { data, error } = await sb.from('material_usage').select('period_end').gte('period_end', range.start).lte('period_start', range.end).order('period_end', { ascending: false }).limit(1);
+    if (error || !data || !data.length) return range;
+    const last = String(data[0].period_end).slice(0, 10);
+    return last >= range.start && last < range.end ? { ...range, end: last } : range;
+  } catch (e) { return range; }
+}
 async function loadPivotCompareDataOne(explicitRange) {
-  const dateRange = explicitRange || pivotDateRangeFromControls();
+  let dateRange = explicitRange || pivotDateRangeFromControls();
   if (!dateRange) return { error: '기간을 선택해주세요.' };
+  dateRange = await clampRangeToUsageCoverage(dateRange);
   // range.start 기준 판정 이유는 computeMenuConsumption 쪽 주석 참고 — 월별 보기가 시즌 경계를 걸치면
   // range.end(달력 월말)로는 아직 시작도 안 한 다음 시즌이 걸려 "자재사용량 데이터가 없습니다" 오류가 난다.
   const seasonId = findSeasonIdForDate(dateRange.start);
