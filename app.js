@@ -4098,7 +4098,7 @@ async function loadSubView() {
   });
   body.innerHTML = Object.keys(by).sort().reverse().map(k => {
     const [s, e2] = k.split('|'), b = by[k];
-    return `<tr data-k="${k}"><td>${s} ~ ${e2}</td><td>${b.stores}</td><td>${b.n.toLocaleString('ko-KR')}</td><td>${Math.round(b.amt).toLocaleString('ko-KR')}</td><td><button type="button" class="row-del-btn" title="이 기간 삭제">×</button></td></tr>`;
+    return `<tr data-k="${k}"><td>${s} ~ ${e2}</td><td>${b.stores.size}</td><td>${b.n.toLocaleString('ko-KR')}</td><td>${Math.round(b.amt).toLocaleString('ko-KR')}</td><td><button type="button" class="row-del-btn" title="이 기간 삭제">×</button></td></tr>`;
   }).join('');
   body.querySelectorAll('.row-del-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -4209,7 +4209,7 @@ async function loadUsageSummary() {
   };
   body.innerHTML = Object.keys(by).sort().reverse().map(k => {
     const [s, e2] = k.split('|'), b = by[k];
-    return `<tr data-k="${k}"><td>${s} ~ ${e2}</td><td>${b.stores.size}</td><td>${b.n.toLocaleString('ko-KR')}</td><td>${Math.round(b.amt).toLocaleString('ko-KR')}</td><td>${fmtAt(b.at)}</td><td><button type="button" class="row-del-btn" title="이 기간 삭제">×</button></td></tr>`;
+    return `<tr data-k="${k}"><td>${s} ~ ${e2}</td><td>${b.stores}</td><td>${b.n.toLocaleString('ko-KR')}</td><td>${Math.round(b.amt).toLocaleString('ko-KR')}</td><td>${fmtAt(b.at)}</td><td><button type="button" class="row-del-btn" title="이 기간 삭제">×</button></td></tr>`;
   }).join('');
   body.querySelectorAll('.row-del-btn').forEach(btn => {
     btn.addEventListener('click', async () => {

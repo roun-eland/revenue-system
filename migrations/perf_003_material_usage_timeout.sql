@@ -20,12 +20,25 @@ $$;
 -- 자재코드별 분류(비고·품목·과세여부) 1건씩. p_codes가 null이면 분류된 모든 코드
 create or replace function material_usage_classification(p_codes text[] default null)
 returns jsonb language sql stable set search_path = public as $$
-  select coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) from (
-    select distinct on (material_code) material_code, material_name, remark, item_name, tax_status
-    from material_usage
-    where remark is not null and material_code is not null and (p_codes is null or material_code = any(p_codes))
-    order by material_code
-  ) t
+  with recursive walk(code) as (
+    (select material_code from material_usage
+      where p_codes is null and remark is not null and material_code is not null order by material_code limit 1)
+    union all
+    select (select material_code from material_usage m
+             where m.remark is not null and m.material_code > walk.code order by m.material_code limit 1)
+    from walk where walk.code is not null
+  ),
+  codes as (
+    select code from walk where code is not null
+    union all
+    select distinct unnest(p_codes)
+  )
+  select coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb)
+  from codes c
+  cross join lateral (
+    select material_code, material_name, remark, item_name, tax_status
+    from material_usage m where m.remark is not null and m.material_code = c.code limit 1
+  ) x
 $$;
 
 -- 기간 안의 미분류 자재(코드별 사용액)
