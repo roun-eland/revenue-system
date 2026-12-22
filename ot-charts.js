@@ -416,6 +416,8 @@ function ocQuestions(dg, peer) {
   return qs;
 }
 
+// 시간대 그래프의 표(계획) 검정선 — 2026-12-22 사용자 지시로 숨김. true로 바꾸면 선과 음영이 다시 나온다.
+const OC_SHOW_PLAN_LINE = false;
 async function ocRenderFeedback(code, ym) {
   const box = $('fbGraphs'); if (!box) return;
   const myKey = code + '|' + ym; OC.fbKey = myKey;
@@ -438,7 +440,7 @@ async function ocRenderFeedback(code, ym) {
     <div id="ocPartNote"></div>
     <ul style="margin:10px 0 6px;padding-left:20px;font-size:13px;line-height:1.7">${ocSentences(dg, ym, peer).map(s => `<li>${s}</li>`).join('')}</ul>
     ${planner ? `<div style="background:#f3fbe7;border-left:4px solid #82dc28;padding:8px 14px;font-size:13px"><b>확인 사항</b><ul style="margin:4px 0 0;padding-left:18px">${ocQuestions(dg, peer).map(q => `<li>${q}</li>`).join('')}</ul></div>` : ''}
-    <p class="dnote" style="margin-top:8px">주황 음영 = 표가 실제보다 많이 배치한 시간 · 파랑 음영 = 실제가 표보다 많이 일한 시간. 파란 점선(기준) = 전 매장 V2.1 표의 평균 시간대 형태 × 이 매출대에서 곡선이 요구하는 하루 근무시간. 피어 비교 표의 빨강 = 같은 매출대 매장보다 시간을 더 쓰는 구간. 달성선은 정답이 아니라 "실제로 해낸 수준"이며 인원이 부족했던 날도 섞일 수 있습니다 — 확정 판단이 아닌 <b>논의용</b> 자료입니다.</p></div>`;
+    <p class="dnote" style="margin-top:8px">${OC_SHOW_PLAN_LINE ? '주황 음영 = 표가 실제보다 많이 배치한 시간 · 파랑 음영 = 실제가 표보다 많이 일한 시간. ' : ''}파란 점선(기준) = 전 매장 V2.1 표의 평균 시간대 형태 × 이 매출대에서 곡선이 요구하는 하루 근무시간. 피어 비교 표의 빨강 = 같은 매출대 매장보다 시간을 더 쓰는 구간. 달성선은 정답이 아니라 "실제로 해낸 수준"이며 인원이 부족했던 날도 섞일 수 있습니다 — 확정 판단이 아닌 <b>논의용</b> 자료입니다.</p></div>`;
   const hrs = []; for (let h = 8; h <= 21; h++) hrs.push(h);
   const mk = (id, cfg) => { const c = new Chart($(id), cfg); OC.fbCharts.push(c); return c; };
   const base = { responsive: true, maintainAspectRatio: false };
@@ -458,7 +460,7 @@ async function ocRenderFeedback(code, ym) {
       act = pd.length ? hrs.map(h => { const v = pd.map(d => hourIdx(d[part], h)).filter(x => x != null); return v.length ? ocMean(v) : null; }) : null;
       if (!act) noPart.push(part === 'foh' ? '홀' : '주방');
     }
-    const ds = [{ label: '표(계획)', data: plan, stepped: 'middle', borderColor: OC_COL.ink, borderWidth: 2, pointRadius: 0, fill: act ? { target: 1, above: 'rgba(217,130,43,.22)', below: 'rgba(55,138,221,.22)' } : false }];
+    const ds = !OC_SHOW_PLAN_LINE ? [] : [{ label: '표(계획)', data: plan, stepped: 'middle', borderColor: OC_COL.ink, borderWidth: 2, pointRadius: 0, fill: act ? { target: 1, above: 'rgba(217,130,43,.22)', below: 'rgba(55,138,221,.22)' } : false }];
     if (act) ds.push({ label: `${+ym.slice(5)}월 실제 평균`, data: act, borderColor: OC_COL.green, backgroundColor: OC_COL.green, borderWidth: 2, pointRadius: 3, tension: .15, fill: false });
     const rs = ocRefSeries(code, ym, dt, hrs);
     if (rs && part) {   // 곡선은 총 인원만 있어서 표의 시간대별 홀:주방 비율로 나눈다
@@ -468,8 +470,8 @@ async function ocRenderFeedback(code, ym) {
     if (rs) ds.push({ label: part ? `기준(곡선 × 표의 ${part === 'foh' ? '홀' : '주방'} 비율)` : `기준(곡선, 일매출 ${rs.x.toFixed(1)}백만 → ${rs.mh.toFixed(0)}h)`, data: rs.data, borderColor: OC_COL.blue, borderDash: [6, 4], borderWidth: 2.5, pointRadius: 0, tension: .2, fill: false });
     mk(id, { type: 'line', data: { labels: hrs.map(h => h + '시'), datasets: ds }, options: { ...base, plugins: { title: { display: true, text: part ? `${OC_DT[dt]} — ${part === 'foh' ? '홀' : '주방'} 근무자 시간대별 인원` : `${OC_DT[dt]} — 시간대별 근무 인원`, align: 'start' }, legend: { position: 'bottom', labels: { boxWidth: 14 } } }, scales: { y: { beginAtZero: true, title: { display: true, text: '인원(명)' } } } } });
   }
-  if (noPart.length) { const pn = $('ocPartNote'); if (pn) pn.innerHTML = `<p class="dnote" style="color:var(--warn);margin:6px 0 0">${noPart.join('·')} 근무자의 실제 인원 데이터가 아직 없어 표(계획)만 보입니다 — 메이트 급여대장과 출퇴근 기록부를 (다시) 올리면 채워집니다. 점장·정직원은 맨파워 현황으로 연결해야 홀/주방이 나뉩니다.</p>`; }
-  if (OC.view === 'part') { const pn = $('ocPartNote'); if (pn && !noPart.length) pn.innerHTML = '<p class="dnote" style="margin:6px 0 0">홀/주방 보기: 표(계획)는 표의 파트 기준(파트가 없는 정직원=점장·관리자는 홀), 실제는 사번 대응표 기준입니다. 대응표에 없는 사람은 홀/주방 어느 쪽에도 들어가지 않아 두 그래프를 더해도 총 인원보다 작을 수 있습니다. 파란 점선(기준)은 곡선 인원을 표의 홀:주방 비율로 나눈 값입니다.</p>'; }
+  if (noPart.length) { const pn = $('ocPartNote'); if (pn) pn.innerHTML = `<p class="dnote" style="color:var(--warn);margin:6px 0 0">${noPart.join('·')} 근무자의 실제 인원 데이터가 아직 없어 기준선만 보입니다 — 메이트 급여대장과 출퇴근 기록부를 (다시) 올리면 채워집니다. 점장·정직원은 맨파워 현황으로 연결해야 홀/주방이 나뉩니다.</p>`; }
+  if (OC.view === 'part') { const pn = $('ocPartNote'); if (pn && !noPart.length) pn.innerHTML = '<p class="dnote" style="margin:6px 0 0">홀/주방 보기: 실제는 사번 대응표 기준입니다. 대응표에 없는 사람은 홀/주방 어느 쪽에도 들어가지 않아 두 그래프를 더해도 총 인원보다 작을 수 있습니다. 파란 점선(기준)은 곡선 인원을 표의 홀:주방 비율로 나눈 값입니다.</p>'; }
   const g = dt => dg.dt[dt];
   mk('ocBars', { type: 'bar', data: { labels: ['평일', '주말'], datasets: [
     { label: '표(계획)', data: [g('weekday').plan, g('weekend').plan], backgroundColor: OC_COL.ink },
