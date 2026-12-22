@@ -89,6 +89,12 @@
         <div class="card">
           <div class="card-head">
             <h3 id="sdashFreshTitle">신선자재 재고일수</h3>
+            <span class="produce-grade-chips" id="sdashFreshTabs" style="display:inline-flex;gap:6px;align-items:center">
+              <button type="button" class="chip is-on" data-fresh="cum">누적</button>
+              <button type="button" class="chip" data-fresh="now">현재</button>
+              <button type="button" class="chip" data-fresh="ts">시계열</button>
+              <select id="sdashFreshItem" style="display:none;font-size:12px"></select>
+            </span>
             <span class="hint"><b>5일 이내 관리</b> — 재고일수 = 현재고 ÷ 일평균 사용량. <span style="background:rgba(46,160,67,.15);padding:0 6px;border-radius:3px">3일↓</span> <span style="background:rgba(255,200,0,.2);padding:0 6px;border-radius:3px">3~5일</span> <span style="background:rgba(248,81,73,.2);padding:0 6px;border-radius:3px">5일 초과</span> <span style="background:#3a3a3a;color:#fff;padding:0 6px;border-radius:3px">8일 초과</span></span>
           </div>
           <div class="table-scroll"><table class="data-table" id="sdashFreshTable"></table></div>
@@ -888,6 +894,6 @@
 <script src="../nav.js?v=202612183400"></script>
 <script src="../vendor/xlsx.full.min.js"></script>
 <script src="../export-tables.js?v=202610021405"></script>
-<script src="../app.js?v=202612221600"></script>
+<script src="../app.js?v=202612221700"></script>
 </body>
 </html>

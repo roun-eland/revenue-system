@@ -4848,6 +4848,135 @@ function rollingWeeksFor(yy, mm, count = 5) {
   return base.slice(-count);
 }
 
+// 신선자재 재고일수 — 누적(기준월 주차별 재고일수의 평균) / 현재(마지막 실사) / 시계열(월별 평균). 2026-12-22 사용자 지정.
+// 재고일수 = 현재고 ÷ 일평균 사용량(그 실사 구간의 실제 일수). 입고 직후 한 번 튀는 값은 평균으로 눌린다.
+const sdashFresh = { mode: 'cum', item: '신선 전체', ctx: null, cache: new Map(), token: 0 };
+// 핵심 10대 신선자재 — 기존 모니터링 시트와 동일 목록 고정 (얼갈이를 배추보다 먼저 매칭해 얼갈이배추 오분류 방지)
+const FRESH_KEYS = ['숙주', '배추', '청경채', '팽이', '느타리', '양파', '대파', '얼갈이', '가지', '오이'];
+const FRESH_MATCH = ['얼갈이', '숙주', '청경채', '팽이', '느타리', '양파', '대파', '배추', '가지', '오이'];
+const FRESH_COLS = ['신선 전체', ...FRESH_KEYS];
+
+// 실사 1회분(자재별 사용g·재고g) → 매장별 {name, vals: {품목: 재고일수|null}}
+function freshWeekValues(rows, days, ymSel) {
+  const by = new Map();
+  rows.filter(r => !sdashClosed(r.s, ymSel)).forEach(r => {
+    const s = by.get(r.s) || by.set(r.s, { name: r.name, sum: {} }).get(r.s);
+    if (r.name) s.name = r.name;
+    const useG = Number(r.u) || 0, stockG = Number(r.st) || 0;
+    const key = FRESH_MATCH.find(k => String(r.mat || '').includes(k));
+    ['신선 전체', key].forEach(k => {
+      if (!k) return;
+      const t = s.sum[k] || (s.sum[k] = { u: 0, st: 0 });
+      t.u += useG; t.st += stockG;
+    });
+  });
+  by.forEach(s => {
+    s.vals = {};
+    FRESH_COLS.forEach(k => { const t = s.sum[k]; s.vals[k] = t && t.u > 0 ? t.st / (t.u / days) : null; });
+  });
+  return by;
+}
+const freshDays = w => Math.round((new Date(w.periodEnd) - new Date(w.periodStart)) / 86400000) + 1;
+// 그 주 실사분 조회(캐시). store_dash_usage는 조회 구간의 마지막 실사 주 농산만 돌려주므로 한 주씩 부른다
+function freshFetchWeek(w) {
+  let p = sdashFresh.cache.get(w.periodEnd);
+  if (!p) {
+    p = sb.rpc('store_dash_usage', { p_from: w.periodEnd, p_to: w.periodEnd }).then(({ data, error }) => {
+      if (error) throw error;
+      return (data && data.fresh) || [];
+    });
+    const cache = sdashFresh.cache;
+    p.catch(() => cache.delete(w.periodEnd));
+    cache.set(w.periodEnd, p);
+  }
+  return p;
+}
+// 여러 주의 재고일수를 매장·품목별로 단순 평균 (값이 없는 주는 빼고)
+async function freshAverage(weeks, ymSel) {
+  const acc = new Map(), used = [];
+  for (let i = 0; i < weeks.length; i += 6) {
+    const part = weeks.slice(i, i + 6);
+    const res = await Promise.all(part.map(freshFetchWeek));
+    res.forEach((rows, k) => {
+      if (!rows.length) return;
+      used.push(part[k]);
+      freshWeekValues(rows, freshDays(part[k]), ymSel).forEach((s, code) => {
+        const a = acc.get(code) || acc.set(code, { name: s.name, sum: {}, n: {} }).get(code);
+        FRESH_COLS.forEach(col => { const v = s.vals[col]; if (v == null) return; a.sum[col] = (a.sum[col] || 0) + v; a.n[col] = (a.n[col] || 0) + 1; });
+      });
+    });
+  }
+  acc.forEach(a => { a.vals = {}; FRESH_COLS.forEach(k => { a.vals[k] = a.n[k] ? a.sum[k] / a.n[k] : null; }); });
+  return { by: acc, used };
+}
+function freshTd(d) {
+  if (d == null) return '<td style="text-align:center;color:var(--muted)">-</td>';
+  const bg = d > 8 ? '#3a3a3a' : d > 5 ? 'rgba(248,81,73,.16)' : d > 3 ? 'rgba(255,193,7,.18)' : 'rgba(46,160,67,.14)';
+  return `<td style="text-align:center;background:${bg};color:${d > 8 ? '#fff' : 'inherit'};font-weight:${d > 5 ? 700 : 400}">${d.toFixed(1)}</td>`;
+}
+function freshTable(cols, rows) {
+  if (!rows.size) return '<tbody><tr><td style="padding:18px;color:var(--muted)">실사 데이터가 없습니다</td></tr></tbody>';
+  let h = `<colgroup><col style="width:120px">${cols.map(c => `<col style="width:${c.key === '신선 전체' ? 74 : 64}px">`).join('')}</colgroup>`;
+  h += `<thead><tr><th>매장명</th>${cols.map(c => `<th${c.title ? ` title="${c.title}"` : ''}>${c.label}</th>`).join('')}</tr></thead><tbody>`;
+  [...rows.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).forEach(([code, s]) => {
+    h += `<tr><td title="${esc(code)}">${esc(pivotShortName(s.name || code))}</td>` + cols.map(c => freshTd(s.vals[c.key])).join('') + '</tr>';
+  });
+  return h + '</tbody>';
+}
+async function renderSdashFresh() {
+  const x = sdashFresh.ctx; if (!x) return;
+  const my = ++sdashFresh.token, mode = sdashFresh.mode;
+  const title = document.getElementById('sdashFreshTitle'), table = document.getElementById('sdashFreshTable');
+  document.querySelectorAll('#sdashFreshTabs .chip').forEach(b => b.classList.toggle('is-on', b.dataset.fresh === mode));
+  document.getElementById('sdashFreshItem').style.display = mode === 'ts' ? '' : 'none';
+  const itemCols = FRESH_COLS.map(k => ({ key: k, label: k }));
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const doneWeeks = m => computeWeekOptionsForMonth(x.yy, m).filter(w => w.periodEnd < today);
+  try {
+    if (mode === 'now') {
+      let by = new Map();
+      const d = x.lastEnd;
+      if (d) {
+        const [y2, m2] = d.split('-').map(Number);
+        const w = computeWeekOptionsForMonth(y2, m2).find(v => v.periodEnd === d);
+        by = freshWeekValues(x.fresh, w ? freshDays(w) : 7, x.ymSel);
+      }
+      title.textContent = `신선자재 재고일수 (${d ? d.slice(5).replace('-', '/') + ' 실사 기준' : '데이터 없음'})`;
+      table.innerHTML = freshTable(itemCols, by);
+      return;
+    }
+    title.textContent = '신선자재 재고일수 (불러오는 중…)';
+    table.innerHTML = '';
+    if (mode === 'cum') {
+      const all = doneWeeks(x.mm);
+      const { by, used } = await freshAverage(all, x.ymSel);
+      if (my !== sdashFresh.token) return;
+      title.textContent = `신선자재 재고일수 (${x.mm}월 누적 평균${used.length ? ` · ${used.map(w => all.indexOf(w) + 1).join('·')}주차` : ''})`;
+      table.innerHTML = freshTable(itemCols, by);
+      return;
+    }
+    const months = [];
+    for (let m = 1; m <= 12; m++) {
+      months.push(await freshAverage(doneWeeks(m), x.ymSel));
+      if (my !== sdashFresh.token) return;
+    }
+    const rows = new Map();
+    months.forEach((r, i) => r.by.forEach((s, code) => {
+      const t = rows.get(code) || rows.set(code, { name: s.name, vals: {} }).get(code);
+      t.name = s.name || t.name;
+      t.vals[i + 1] = s.vals[sdashFresh.item];
+    }));
+    title.textContent = `신선자재 재고일수 (${x.yy}년 월별 평균 · ${sdashFresh.item})`;
+    table.innerHTML = freshTable(months.map((r, i) => ({ key: i + 1, label: `${i + 1}월`, title: `실사 ${r.used.length}회 평균` })), rows);
+  } catch (e) {
+    if (my === sdashFresh.token) { title.textContent = '신선자재 재고일수'; table.innerHTML = `<tbody><tr><td style="padding:18px;color:var(--crit)">불러오지 못했습니다: ${esc(e.message || String(e))}</td></tr></tbody>`; }
+  }
+}
+document.querySelectorAll('#sdashFreshTabs .chip').forEach(b => b.addEventListener('click', () => { sdashFresh.mode = b.dataset.fresh; renderSdashFresh(); }));
+document.getElementById('sdashFreshItem').innerHTML = FRESH_COLS.map(k => `<option value="${k}">${k}</option>`).join('');
+document.getElementById('sdashFreshItem').addEventListener('change', e => { sdashFresh.item = e.target.value; renderSdashFresh(); });
+
 async function loadStoreDash() {
   const my = ++sdashToken;
   const inp = $('#sdashMonthInput');
@@ -5001,42 +5130,10 @@ async function loadStoreDash() {
   $('#sdashTable').innerHTML = H;
   $('#sdashHint').textContent = `${pm}월 누적 · ${mm}월 주차(화~월): ${weeks.map((w, i) => `${i + 1}주차 ${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}`).join(' · ')} · 전년 = ${yy - 1}년 ${mm}월`;
 
-  // ---- 신선자재 재고일수 (그 달의 마지막 자재 등록 주차 기준) ----
-  const lastEnd = agg.lastEnd || '';
-  const fresh = agg.fresh || [];
-  $('#sdashFreshTitle').textContent = `신선자재 재고일수 (${lastEnd ? lastEnd.slice(5).replace('-', '/') + ' 실사 기준' : '데이터 없음'})`;
-  if (!fresh.length) { $('#sdashFreshTable').innerHTML = ''; return; }
-  // 핵심 10대 신선자재 — 기존 모니터링 시트와 동일 목록 고정 (얼갈이를 배추보다 먼저 매칭해 얼갈이배추 오분류 방지)
-  const FRESH_KEYS = ['숙주', '배추', '청경채', '팽이', '느타리', '양파', '대파', '얼갈이', '가지', '오이'];
-  const FRESH_MATCH = ['얼갈이', '숙주', '청경채', '팽이', '느타리', '양파', '대파', '배추', '가지', '오이'];
-  const keyOf = name => FRESH_MATCH.find(k => String(name || '').includes(k)) || null;
-  const dayTd = d => {
-    if (d == null) return '<td style="text-align:center;color:var(--muted)">-</td>';
-    const bg = d > 8 ? '#3a3a3a' : d > 5 ? R : d > 3 ? Y : G;
-    const fg = d > 8 ? '#fff' : 'inherit';
-    return `<td style="text-align:center;background:${bg};color:${fg};font-weight:${d > 5 ? 700 : 400}">${d.toFixed(1)}</td>`;
-  };
-  const freshByStore = new Map();
-  fresh.filter(r => !sdashClosed(r.s, ymSel)).forEach(r => {
-    const s = freshByStore.get(r.s) || freshByStore.set(r.s, { name: r.name, useG: 0, stockG: 0, mats: {} }).get(r.s);
-    // 자재별 재고일수는 그램 기준으로 합산 — 같은 품목(예: 배추)에 규격 다른 자재가 섞여도 안전
-    const useG = Number(r.u) || 0, stockG = Number(r.st) || 0;
-    s.useG += useG; s.stockG += stockG;
-    const key = keyOf(r.mat);
-    if (key) {
-      const prev = s.mats[key] || { u: 0, st: 0 };
-      s.mats[key] = { u: prev.u + useG, st: prev.st + stockG };
-    }
-  });
-  let FH = `<colgroup><col style="width:120px"><col style="width:74px">${FRESH_KEYS.map(() => '<col style="width:64px">').join('')}</colgroup>`;
-  FH += `<thead><tr><th>매장명</th><th>신선 전체</th>${FRESH_KEYS.map(k => `<th>${k}</th>`).join('')}</tr></thead><tbody>`;
-  [...freshByStore.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).forEach(([code, s]) => {
-    FH += `<tr><td title="${esc(code)}">${esc(pivotShortName(s.name || code))}</td>` +
-      dayTd(s.useG > 0 ? s.stockG / (s.useG / 7) : null) +
-      FRESH_KEYS.map(k => { const m2 = s.mats[k]; return dayTd(m2 && m2.u > 0 ? m2.st / (m2.u / 7) : null); }).join('') + '</tr>';
-  });
-  FH += '</tbody>';
-  $('#sdashFreshTable').innerHTML = FH;
+  // ---- 신선자재 재고일수 (누적 / 현재 / 시계열) ----
+  sdashFresh.ctx = { yy, mm, ymSel, lastEnd: agg.lastEnd || '', fresh: agg.fresh || [] };
+  sdashFresh.cache = new Map();
+  renderSdashFresh();
 }
 $('#sdashMonthInput').addEventListener('change', loadStoreDash);
 
