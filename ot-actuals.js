@@ -29,7 +29,9 @@ function buildFbControls() {
     const o = document.createElement('option'); o.value = v; o.textContent = `${y}년 ${m}월`; mo.appendChild(o);
     m++; if (m > 12) { m = 1; y++; } if (y === 2028) break;
   }
-  st.value = 'RU025'; mo.value = '2026-09'; // 표 비교 기준월(9월)이 기본 — 그래프와 표가 같은 달을 보게
+  const now = new Date(), curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  st.value = 'RU025';
+  mo.value = [...mo.options].some(o => o.value === curYm) ? curYm : mo.options[0].value; // 당월이 기본 (2026-12-22 사용자 지시)
   st.onchange = loadFeedback; mo.onchange = loadFeedback;
 }
 
