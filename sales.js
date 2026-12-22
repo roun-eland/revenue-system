@@ -445,6 +445,39 @@ function forecastSameStore(run, ym) {
   return prv ? { g: (cur / prv - 1) * 100, n } : null;
 }
 
+// 목표 매출 (2026-12-22 사용자 지정): 매장별 동일매장 성장율 +10%.
+// 동일매장 = 전년 비교 기간 첫날에 이미 오픈 3개월이 지났고 비교 가능한 날이 15일 이상인 매장. 목표 = 예측 일별값 × 1.1 ÷ (1+예측 동매성)
+//   → 동매성 정의(-364일·공휴일 제외) 그대로라 목표를 달성하면 대시보드의 동매성이 +10%가 된다(예측 수준이 바뀌어도 목표는 거의 그대로).
+// 전년 실적이 없거나 전년이 오픈 3개월 이내인 매장은 동일매장 전체의 (목표 ÷ 예측) 비율을 예측에 곱한다.
+const SF_TARGET_GROWTH = 0.10;
+const SF_TARGET_RAMP_MONTHS = 3;
+function targetFactors(run, ym) {
+  const from = addD(ym + '-01', -364), factors = {};
+  let tSum = 0, fSum = 0;
+  for (const [code, f] of Object.entries(run.daily.stores)) {
+    const m = SALES[code]; if (!m) continue;
+    let first = null;
+    for (const [d, v] of m) if (v > 0 && (!first || d < first)) first = d;
+    // 오픈 후 3개월이 전년 비교 기간에 걸리면(오픈 특수) 전년 실적이 없는 매장처럼 처리
+    const ramp = first && new Date(Date.UTC(+first.slice(0, 4), +first.slice(5, 7) - 1 + SF_TARGET_RAMP_MONTHS, +first.slice(8))).toISOString().slice(0, 10);
+    if (!first || ramp > from) continue;
+    let cur = 0, prv = 0, k = 0;
+    for (const d of monthDates(ym)) {
+      const pd = addD(d, -364);
+      if (isHolCmp(d) || isHolCmp(pd)) continue;
+      const fv = f.daily[d], pv = m.get(pd);
+      if (fv > 0 && pv > 0) { cur += fv; prv += pv; k++; }
+    }
+    if (k < 15) continue;
+    factors[code] = (1 + SF_TARGET_GROWTH) * prv / cur;
+    tSum += f.total * factors[code]; fSum += f.total;
+  }
+  if (!fSum) return null;
+  const other = tSum / fSum, same = new Set(Object.keys(factors));
+  for (const code of Object.keys(run.daily.stores)) if (!same.has(code)) factors[code] = other;
+  return { factors, same, other };
+}
+
 // 추정 방식 한 줄 — 모델에 실제로 들어간 요소만 적는다(날씨·행사는 아직 모델에 없음)
 function brandMethodNote(run, ym, rows) {
   const mm = +ym.slice(5), pm = +shiftYm(ym, -1).slice(5);
@@ -490,6 +523,7 @@ function renderBrand() {
   const st = run.daily.stores, dates = monthDates(ym);
   const asOf = lastActualDate(ym);
   const prevYearYm = shiftYm(ym, -12);
+  const tg = targetFactors(run, ym);
 
   const rows = Object.entries(st).map(([code, f]) => {
     const m = SALES[code] || new Map();
@@ -500,11 +534,11 @@ function renderBrand() {
       else landing += fv;
     }
     for (const d of monthDates(prevYearYm)) py += (m.get(d) || 0);
-    return { code, name: f.name, fc: f.total, act, fcToAsOf, landing, py, src: f.src, sr: f.sr, trend: f.trend };
+    return { code, name: f.name, fc: f.total, target: tg ? f.total * tg.factors[code] : 0, act, fcToAsOf, landing, py, src: f.src, sr: f.sr, trend: f.trend };
   }).sort((a, b) => (a.code < b.code ? -1 : 1)); // 매장코드 순
 
   const sum = k => rows.reduce((t, r) => t + r[k], 0);
-  const fcT = sum('fc'), actT = sum('act'), fcAsT = sum('fcToAsOf'), landT = sum('landing'), pyT = sum('py');
+  const tgT = sum('target'), fcT = sum('fc'), actT = sum('act'), fcAsT = sum('fcToAsOf'), landT = sum('landing'), pyT = sum('py');
   const paceT = fcAsT ? actT / fcAsT * 100 : null;
   const yoyT = pyT ? (landT / pyT - 1) * 100 : null;
 
@@ -532,36 +566,39 @@ function renderBrand() {
   const growCell = g => g == null ? '<span style="color:var(--muted2)">—</span>'
     : `<b style="color:${growColor(g)}">${g >= 0 ? '+' : ''}${g.toFixed(1)}%</b>`;
   $('brandTable').innerHTML = `
-    <table class="data-table" style="min-width:820px">
-      <colgroup><col style="width:190px"><col style="width:120px"><col style="width:110px"><col style="width:120px"><col style="width:170px"><col style="width:120px"></colgroup>
-      <thead><tr><th>매장</th><th>월초 예상매출</th><th>누적 매출</th><th>현재 예상매출</th><th>오차율</th><th>동일매장 성장율</th></tr></thead>
+    <table class="data-table" style="min-width:940px">
+      <colgroup><col style="width:190px"><col style="width:120px"><col style="width:110px"><col style="width:120px"><col style="width:120px"><col style="width:170px"><col style="width:120px"></colgroup>
+      <thead><tr><th>매장</th><th>월초 예상매출</th><th>누적 매출</th><th title="동일매장 성장율 +10% 기준. 전년 같은 달 실적이 없거나 그때가 오픈 3개월 이내였던 매장(* 표시)은 동일매장의 목표÷예상 비율을 적용">목표 매출</th><th>현재 예상매출</th><th>오차율</th><th>동일매장 성장율</th></tr></thead>
       <tbody>
       ${shown.map(r => `<tr data-code="${r.code}" style="cursor:pointer">
         <td>${r.name} <span style="color:var(--muted2);font-size:11px">${r.code}</span></td>
         <td style="text-align:right">${eok(r.fc)}</td>
         <td style="text-align:right">${asOf ? eok(r.act) : '—'}</td>
+        <td style="text-align:right;color:#d9730d">${tg ? eok(r.target) + (tg.same.has(r.code) ? '' : '*') : '—'}</td>
         <td style="text-align:right"><b>${eok(r.landing)}</b></td>
         <td style="text-align:right;white-space:nowrap">${errCell(errOf(r))}</td>
         <td style="text-align:right">${growCell(ssg && ssg.byStore[r.code] != null ? ssg.byStore[r.code] : null)}</td>
       </tr>`).join('')}
       <tr style="font-weight:700;border-top:2px solid var(--outline)">
         <td>합계</td><td style="text-align:right">${eok(fcT)}</td><td style="text-align:right">${asOf ? eok(actT) : '—'}</td>
+        <td style="text-align:right;color:#d9730d">${tg ? eok(tgT) : '—'}</td>
         <td style="text-align:right">${eok(landT)}</td>
         <td style="text-align:right;white-space:nowrap">${fcT ? errCell(vsT) : '—'}</td>
         <td style="text-align:right">${growCell(ssg ? ssg.g : null)}</td>
       </tr>
       </tbody>
-    </table>`;
+    </table>` + (tg ? `<div style="font-size:11px;color:var(--muted2);padding:8px 4px">목표 매출 = 동일매장 성장율 +10% · * 전년 같은 달 실적이 없거나 그때가 오픈 3개월 이내였던 매장은 동일매장의 목표÷예상 비율(×${tg.other.toFixed(2)}) 적용</div>` : '');
   $('brandTable').querySelectorAll('tr[data-code]').forEach(tr => tr.onclick = () => {
     $('dailyStore').value = tr.dataset.code; $('dailyMonth').value = ym; renderDaily(); showView('daily');
   });
 
   // 누적 차트 — Chart.js 미로드 환경(사내망 CDN 차단 등)에서도 표·KPI는 정상 동작해야 함
   if (typeof Chart === 'undefined') return;
-  const fcCum = [], actCum = [];
-  let cf = 0, ca = 0;
+  const fcCum = [], actCum = [], tgCum = [];
+  let cf = 0, ca = 0, ct = 0;
   for (const d of dates) {
     cf += Object.values(st).reduce((t, f) => t + (f.daily[d] || 0), 0); fcCum.push(cf / 1e8);
+    if (tg) { ct += Object.entries(st).reduce((t, [c, f]) => t + (f.daily[d] || 0) * tg.factors[c], 0); tgCum.push(ct / 1e8); }
     if (asOf && d <= asOf) { ca += Object.keys(st).reduce((t, c) => t + ((SALES[c] || new Map()).get(d) || 0), 0); actCum.push(ca / 1e8); }
     else actCum.push(null);
   }
@@ -573,6 +610,7 @@ function renderBrand() {
       datasets: [
         { label: '예측 누적(억)', data: fcCum, borderColor: cssVar('--dark') || '#2f3030', borderDash: [6, 4], pointRadius: 0, borderWidth: 2.5 },
         { label: '실적 누적(억)', data: actCum, borderColor: cssVar('--good') || '#3f9e12', backgroundColor: 'transparent', pointRadius: 3, borderWidth: 3.5 },
+        ...(tg ? [{ label: '목표 누적(억)', data: tgCum, borderColor: '#f08c00', backgroundColor: 'transparent', pointRadius: 0, borderWidth: 2.5 }] : []),
       ],
     },
     options: {
