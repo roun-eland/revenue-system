@@ -4826,6 +4826,9 @@ function seasonTag() { return (currentSeason()?.name || '').replace(/\s+/g, '');
 // =====================================================================
 const PORK_RE = /모돈|돈육|돈:/; // 축산 자재명에서 돼지고기 식별 — "삼겹"은 우삼겹(Excel삼겹양지) 오인 위험이 있어 안 씀
 let sdashToken = 0;
+// 폐점 매장은 폐점한 달까지만 주요지표에 보인다 (ot-seed.js OT_CLOSE_FROM과 같은 값 — 원가 화면은 ot-seed를 불러오지 않는다)
+const SDASH_CLOSE_FROM = { RU019: '2026-11-02' }; // 신촌
+const sdashClosed = (code, ym) => !!SDASH_CLOSE_FROM[code] && ym > SDASH_CLOSE_FROM[code].slice(0, 7);
 
 // 기준 월의 마지막 완결 주차를 끝으로 하는 "최근 N개 주차" (월 경계 무관 롤링 창).
 // 라벨은 각 주차가 속한 달 기준 "M월 n주차" — 예: 오늘이 9/8이면 8월 2주차 ~ 9월 1주차.
@@ -4919,7 +4922,8 @@ async function loadStoreDash() {
 
   const pctOf = (a, n) => (a && n) ? a / n * 100 : null;
   const sumIn = arr => arr.reduce((a, v, i) => a + (inMonth[i] ? v : 0), 0);
-  const rows = [...stores.entries()].map(([code, s]) => {
+  const ymSel = `${yy}-${String(mm).padStart(2, '0')}`;
+  const rows = [...stores.entries()].filter(([code]) => !sdashClosed(code, ymSel)).map(([code, s]) => {
     const cumAmt = sumIn(s.wAmt), cumNet = sumIn(s.wNet); // 기준월 누적
     return { code, ...s, cumAmt, cumNet, type: storeType(code, s.name), prevPct: pctOf(s.prevAmt, s.prevNet), lyPct: pctOf(s.lyAmt, s.lyNet),
       cumPct: cumNet ? cumAmt / cumNet * 100 : null,
@@ -5013,7 +5017,7 @@ async function loadStoreDash() {
     return `<td style="text-align:center;background:${bg};color:${fg};font-weight:${d > 5 ? 700 : 400}">${d.toFixed(1)}</td>`;
   };
   const freshByStore = new Map();
-  fresh.forEach(r => {
+  fresh.filter(r => !sdashClosed(r.s, ymSel)).forEach(r => {
     const s = freshByStore.get(r.s) || freshByStore.set(r.s, { name: r.name, useG: 0, stockG: 0, mats: {} }).get(r.s);
     // 자재별 재고일수는 그램 기준으로 합산 — 같은 품목(예: 배추)에 규격 다른 자재가 섞여도 안전
     const useG = Number(r.u) || 0, stockG = Number(r.st) || 0;
