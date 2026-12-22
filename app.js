@@ -3943,18 +3943,12 @@ async function saveUsageRecords(rows, periodStart, periodEnd) {
     r.tax_status = cls?.tax_status ?? null;
   });
 
-  // 같은 주차(period_start~period_end)에 매장+자재 조합이 이미 있으면 이전 값을 지우고 새 값으로 교체
-  // (다른 주차 데이터는 그대로 유지 — 한 달에 여러 주를 나눠 저장해도 서로 지우지 않는다)
-  const keys = new Set(rows.map(r => `${r.store_code}||${r.material_code}`));
-  const { data: existing } = await fetchAllRows('material_usage',
-    q => q.eq('period_start', periodStart).eq('period_end', periodEnd), 'id, store_code, material_code');
-  const toDelete = (existing || []).filter(e => keys.has(`${e.store_code}||${e.material_code}`)).map(e => e.id);
-  if (toDelete.length) await deleteInChunks('material_usage', toDelete);
-
-  const { error } = await sb.from('material_usage').insert(rows);
+  // 같은 주차(period_start~period_end)의 매장+자재 조합은 교체(다른 주차는 그대로).
+  // 삭제와 저장을 DB 함수 한 번에 처리해, 실패하면 이전 자료가 남는다.
+  const { data: replaced, error } = await sb.rpc('material_usage_replace', { p_start: periodStart, p_end: periodEnd, p_rows: rows });
   if (error) throw new Error(error.message);
   await Promise.all([loadUsageSummary(), loadUsageView()]);
-  return toDelete.length;
+  return replaced || 0;
 }
 
 $('#saveUsageGridBtn').addEventListener('click', async () => {
@@ -4104,7 +4098,7 @@ async function loadSubView() {
   });
   body.innerHTML = Object.keys(by).sort().reverse().map(k => {
     const [s, e2] = k.split('|'), b = by[k];
-    return `<tr data-k="${k}"><td>${s} ~ ${e2}</td><td>${b.stores.size}</td><td>${b.n.toLocaleString('ko-KR')}</td><td>${Math.round(b.amt).toLocaleString('ko-KR')}</td><td><button type="button" class="row-del-btn" title="이 기간 삭제">×</button></td></tr>`;
+    return `<tr data-k="${k}"><td>${s} ~ ${e2}</td><td>${b.stores}</td><td>${b.n.toLocaleString('ko-KR')}</td><td>${Math.round(b.amt).toLocaleString('ko-KR')}</td><td><button type="button" class="row-del-btn" title="이 기간 삭제">×</button></td></tr>`;
   }).join('');
   body.querySelectorAll('.row-del-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -4199,17 +4193,12 @@ async function loadUsageSummary() {
   const note = (msg) => { body.innerHTML = `<tr><td colspan="6" class="hint">${msg}</td></tr>`; };
   if (!month) { note('등록 연월을 선택해주세요.'); return; }
   note('불러오는 중…');
-  const { data, error } = await fetchAllRows('material_usage', q => q.eq('usage_month', `${month}-01`),
-    'period_start, period_end, store_code, actual_usage_amount, created_at');
+  const { data, error } = await sb.rpc('material_usage_period_summary', { p_month: `${month}-01` });
   if (req !== usageSummaryReq) return; // 그 사이 다른 연월을 고름
   if (error) { note('불러오기 실패: ' + error.message); return; }
   const by = {};
   (data || []).forEach(r => {
-    if (!r.period_start || !r.period_end) return;
-    const k = `${r.period_start}|${r.period_end}`;
-    const b = by[k] = by[k] || { stores: new Set(), n: 0, amt: 0, at: '' };
-    b.stores.add(r.store_code); b.n++; b.amt += Number(r.actual_usage_amount) || 0;
-    if (r.created_at && r.created_at > b.at) b.at = r.created_at;
+    by[`${r.period_start}|${r.period_end}`] = { stores: Number(r.stores), n: Number(r.n), amt: Number(r.amt) || 0, at: r.at || '' };
   });
   if (!Object.keys(by).length) { note(`${month}에 저장된 식자재 사용량이 없습니다.`); return; }
   const fmtAt = (iso) => {
@@ -4240,9 +4229,11 @@ $('#usageMonthInput').addEventListener('change', loadUsageSummary);
 loadUsageSummary();
 async function loadUsageView() {
   if (!state.currentSeasonId) return;
-  const { data: raw, error } = await fetchAllRows('material_usage', q => applySeasonDateFilter(q, 'period_end'));
+  const season = state.seasons.find(x => x.id === state.currentSeasonId);
+  const ranged = season?.start_month && season?.end_month;
+  const { data, error } = await sb.rpc('material_usage_unclassified', { p_from: ranged ? season.start_month : null, p_to: ranged ? season.end_month : null });
   if (error) { console.error(error); return; }
-  usageViewCache = raw || [];
+  usageViewCache = (data || []).map(r => ({ material_code: r.material_code, material_name: r.material_name, actual_usage_amount: r.amt }));
   await loadUsageAccumView();
   loadAndRenderUnclassifiedMaterials();
 }
@@ -4256,43 +4247,20 @@ async function loadUsageView() {
 // codesOfInterest를 생략해 기존처럼 전체를 스캔한다.
 async function buildMaterialClassificationLookup(codesOfInterest) {
   const aliasRes = await sb.from('material_aliases').select('primary_material_code, alt_material_code').eq('status', 'confirmed');
+  if (aliasRes.error) throw new Error('자재 별칭 조회 실패: ' + aliasRes.error.message);
   const parent = new Map();
   const find = (x) => { if (!parent.has(x)) parent.set(x, x); while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
   const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
   (aliasRes.data || []).forEach(a => union(a.primary_material_code, a.alt_material_code));
 
-  let usageRows;
+  // 별칭 그룹 멤버까지 포함해서 조회 — 저장하려는 코드엔 분류 이력이 없어도 별칭 코드에 있을 수 있다.
+  let codes = null;
   if (codesOfInterest && codesOfInterest.length) {
-    // 별칭 그룹 멤버(같은 대표 코드로 묶인 다른 자재코드들)까지 포함해서 조회 범위를 넓힌다 —
-    // 저장하려는 코드 자체엔 분류 이력이 없어도, 별칭으로 묶인 다른 코드에 이력이 있을 수 있다.
-    const groupMembers = new Map(); // 대표코드 -> Set(그 그룹의 모든 코드)
-    (aliasRes.data || []).forEach(a => {
-      [a.primary_material_code, a.alt_material_code].forEach(code => {
-        const r = find(code);
-        if (!groupMembers.has(r)) groupMembers.set(r, new Set());
-        groupMembers.get(r).add(code);
-      });
-    });
-    const expanded = new Set();
-    codesOfInterest.forEach(code => {
-      expanded.add(code);
-      (groupMembers.get(find(code)) || []).forEach(c => expanded.add(c));
-    });
-    const codeList = [...expanded];
-    usageRows = [];
-    const chunkSize = 20;
-    for (let i = 0; i < codeList.length; i += chunkSize) {
-      const chunk = codeList.slice(i, i + chunkSize);
-      const results = await Promise.all(chunk.map(code =>
-        sb.from('material_usage').select('material_code, remark, item_name, tax_status')
-          .eq('material_code', code).not('remark', 'is', null).limit(1)
-      ));
-      results.forEach(r => { if (r.data && r.data[0]) usageRows.push(r.data[0]); });
-    }
-  } else {
-    const res = await fetchAllRows('material_usage', q => q.not('remark', 'is', null), 'material_code, remark, item_name, tax_status');
-    usageRows = res.data;
+    const roots = new Set(codesOfInterest.map(find));
+    codes = [...new Set([...codesOfInterest, ...[...parent.keys()].filter(c => roots.has(find(c)))])];
   }
+  const { data: usageRows, error } = await sb.rpc('material_usage_classification', { p_codes: codes });
+  if (error) throw new Error('자재 분류 조회 실패: ' + error.message);
 
   const classificationByGroup = new Map(); // 별칭그룹 대표코드 -> {remark, item_name, tax_status}
   (usageRows || []).forEach(r => {
@@ -4326,7 +4294,8 @@ async function loadAndRenderUnclassifiedMaterials() {
   if (rows.length) {
     // 이미 분류된 자재 풀(자재코드 단위, 시즌 무관)에서 이름이 비슷한 후보를 찾는다.
     // 품목·과세여부는 잘못 추천되면 회계상 영향이 있어서, 별칭 판별과 같은 엄격한 기준(0.9)을 쓴다.
-    const { data: classifiedRows } = await fetchAllRows('material_usage', q => q.not('remark', 'is', null), 'material_code, material_name, remark, item_name, tax_status');
+    const { data: classifiedRows, error: clsErr } = await sb.rpc('material_usage_classification', { p_codes: null });
+    if (clsErr) console.error(clsErr);
     const classifiedPool = new Map();
     (classifiedRows || []).forEach(r => { if (r.material_code && !classifiedPool.has(r.material_code)) classifiedPool.set(r.material_code, r); });
 
