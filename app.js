@@ -4850,20 +4850,26 @@ async function loadStoreDash() {
   const inp = $('#sdashMonthInput');
   if (!inp.value) inp.value = new Date().toISOString().slice(0, 7);
   const [yy, mm] = inp.value.split('-').map(Number);
-  const weeks = rollingWeeksFor(yy, mm, 5);
-  if (!weeks.length) return;
-  const from = weeks[0].periodStart, to = weeks[weeks.length - 1].periodEnd;
+  // 열 구성 (2026-12-22 사용자 지정): 전월 누적 · 기준월 주차별 · 기준월 누적 · 전년 동월. 끝나지 않은 주차는 "—".
+  const todayStr = (() => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; })();
+  const weeks = computeWeekOptionsForMonth(yy, mm);
+  const pm = mm === 1 ? 12 : mm - 1, py = mm === 1 ? yy - 1 : yy;
+  const prevWeeks = computeWeekOptionsForMonth(py, pm);
+  const done = weeks.filter(w => w.periodEnd < todayStr);
+  if (!weeks.length || !prevWeeks.length) return;
+  const from = prevWeeks[0].periodStart, to = (done.length ? done[done.length - 1] : prevWeeks[prevWeeks.length - 1]).periodEnd;
+  const lyFrom = `${yy - 1}-${String(mm).padStart(2, '0')}-01`, lyTo = `${yy - 1}-${String(mm).padStart(2, '0')}-${new Date(yy - 1, mm, 0).getDate()}`;
   $('#sdashTable').innerHTML = '<tbody><tr><td style="padding:18px;color:var(--muted)">불러오는 중…</td></tr></tbody>';
   $('#sdashFreshTable').innerHTML = '';
 
   // 자재 사용량 수만 행을 받아 화면에서 더하던 것을 DB 함수(store_dash_usage)가 매장·주차별로 합산해 준다 (2026-12-18 속도 개선).
   // 함수는 예전 계산과 같은 규칙(축산 고정단가 자재는 금액÷고정단가로 그램 역산, 돼지고기 이름 규칙, 신선자재=마지막 실사 주의 농산)을 쓴다.
-  const [{ data: agg, error: aggErr }, { data: sales }, { data: targets }] = await Promise.all([
-    sb.rpc('store_dash_usage', { p_from: weeks[0].periodEnd, p_to: to }),
-    fetchAllRows('store_sales', q => q.gte('sales_date', from).lte('sales_date', to),
-      'store_code,store_name,sales_date,sales_total,customers_total'),
-    // cost_targets는 PK가 store_code라 fetchAllRows(order by id)를 못 쓴다 — 17행이라 단건 조회로 충분
-    sb.from('cost_targets').select('store_code,target_pct'),
+  const salesCols = 'store_code,store_name,sales_date,sales_total,customers_total';
+  const [{ data: agg, error: aggErr }, { data: sales }, { data: lyAgg }, { data: lySales }] = await Promise.all([
+    sb.rpc('store_dash_usage', { p_from: prevWeeks[0].periodEnd, p_to: to }),
+    fetchAllRows('store_sales', q => q.gte('sales_date', from).lte('sales_date', to), salesCols),
+    sb.rpc('store_dash_usage', { p_from: lyFrom, p_to: lyTo }),
+    fetchAllRows('store_sales', q => q.gte('sales_date', lyFrom).lte('sales_date', lyTo), salesCols),
   ]);
   if (my !== sdashToken) return;
   if (aggErr) {
@@ -4874,17 +4880,19 @@ async function loadStoreDash() {
     $('#sdashTable').innerHTML = `<tbody><tr><td style="padding:18px;color:var(--muted)">${inp.value} 자재 사용량 데이터가 없습니다 — 데이터 › 업로드에서 등록하면 표시됩니다.</td></tr></tbody>`;
     return;
   }
-  const targetBy = new Map((targets || []).map(t => [t.store_code, Number(t.target_pct)]));
   const weekIdxByEnd = new Map(weeks.map((w, i) => [w.periodEnd, i]));
+  const prevEnds = new Set(prevWeeks.map(w => w.periodEnd));
   const weekOfDate = d => weeks.findIndex(w => d >= w.periodStart && d <= w.periodEnd);
-  // 누적·우측 지표는 롤링 5주 전체가 아니라 "기준월에 속한 주차"만 합산 — 주차 표시는 롤링, 누적은 월 마감 개념 유지
-  const inMonth = weeks.map(w => +w.periodEnd.slice(5, 7) === mm);
+  // 누적은 자재 실사가 등록된 주차만 — 실사 없는 주의 매출이 분모에 들어가면 원가율이 낮아 보인다
+  const loadedEnds = new Set((agg.weeks || []).map(r => r.pe));
+  const inMonth = weeks.map(w => w.periodEnd < todayStr && loadedEnds.has(w.periodEnd));
+  const inPrev = d => prevWeeks.some(w => d >= w.periodStart && d <= w.periodEnd && loadedEnds.has(w.periodEnd));
 
   // ---- 매장별 집계 ----
   const stores = new Map(); // code -> {name, wAmt[], wNet[], g, gMeat, amtMeat, gPork, cust}
   const S = code => stores.get(code) || stores.set(code, {
     name: '', wAmt: weeks.map(() => 0), wNet: weeks.map(() => 0),
-    g: 0, gMeat: 0, amtMeat: 0, gPork: 0, cust: 0,
+    g: 0, gMeat: 0, amtMeat: 0, gPork: 0, cust: 0, prevAmt: 0, prevNet: 0, lyAmt: 0, lyNet: 0,
   }).get(code);
   agg.weeks.forEach(r => {
     const s = S(r.s);
@@ -4892,6 +4900,7 @@ async function loadStoreDash() {
     const wi = weekIdxByEnd.get(r.pe);
     const amt = Number(r.amt) || 0;
     if (wi != null) s.wAmt[wi] += amt;
+    else if (prevEnds.has(r.pe)) s.prevAmt += amt;
     if (wi == null || !inMonth[wi]) return; // 우측 지표(소비량·축산)는 기준월 주차만
     s.g += Number(r.g) || 0;
     s.gMeat += Number(r.gm) || 0; s.amtMeat += Number(r.am) || 0; s.gPork += Number(r.gp) || 0;
@@ -4899,15 +4908,20 @@ async function loadStoreDash() {
   (sales || []).forEach(r => {
     if (!stores.has(r.store_code)) return; // 자재 데이터 없는 매장은 표에서 제외
     const s = stores.get(r.store_code);
+    if (inPrev(r.sales_date)) s.prevNet += (Number(r.sales_total) || 0) / 1.1;
     const wi = weekOfDate(r.sales_date);
     if (wi >= 0) s.wNet[wi] += (Number(r.sales_total) || 0) / 1.1;
     if (wi >= 0 && inMonth[wi]) s.cust += Number(r.customers_total) || 0;
   });
 
+  ((lyAgg && lyAgg.weeks) || []).forEach(r => { if (stores.has(r.s)) stores.get(r.s).lyAmt += Number(r.amt) || 0; });
+  (lySales || []).forEach(r => { if (stores.has(r.store_code)) stores.get(r.store_code).lyNet += (Number(r.sales_total) || 0) / 1.1; });
+
+  const pctOf = (a, n) => (a && n) ? a / n * 100 : null;
   const sumIn = arr => arr.reduce((a, v, i) => a + (inMonth[i] ? v : 0), 0);
   const rows = [...stores.entries()].map(([code, s]) => {
     const cumAmt = sumIn(s.wAmt), cumNet = sumIn(s.wNet); // 기준월 누적
-    return { code, ...s, cumAmt, cumNet,
+    return { code, ...s, cumAmt, cumNet, type: storeType(code, s.name), prevPct: pctOf(s.prevAmt, s.prevNet), lyPct: pctOf(s.lyAmt, s.lyNet),
       cumPct: cumNet ? cumAmt / cumNet * 100 : null,
       wPct: weeks.map((w, i) => (s.wNet[i] && s.wAmt[i]) ? s.wAmt[i] / s.wNet[i] * 100 : null) };
   }).sort((a, b) => (a.code < b.code ? -1 : 1));
@@ -4918,15 +4932,26 @@ async function loadStoreDash() {
   brand.cumAmt = sumIn(brand.wAmt); brand.cumNet = sumIn(brand.wNet);
   brand.cumPct = brand.cumNet ? brand.cumAmt / brand.cumNet * 100 : null;
   brand.wPct = weeks.map((w, i) => (brand.wNet[i] && brand.wAmt[i]) ? brand.wAmt[i] / brand.wNet[i] * 100 : null);
+  const total = (list, a, n) => pctOf(list.reduce((t, r) => t + (r[a] && r[n] ? r[a] : 0), 0), list.reduce((t, r) => t + (r[a] && r[n] ? r[n] : 0), 0));
+  brand.prevPct = total(rows, 'prevAmt', 'prevNet'); brand.lyPct = total(rows, 'lyAmt', 'lyNet');
+  // 피어 = 같은 모델(프리미엄 / 일반 / 199-229) 매장 평균 원가율 (사용액 합 ÷ 순매출 합, 자기 매장 포함)
+  const peers = {};
+  ['premium', 'regular', 'value'].forEach(t => {
+    const list = rows.filter(r => r.type === t);
+    peers[t] = {
+      prevPct: total(list, 'prevAmt', 'prevNet'), lyPct: total(list, 'lyAmt', 'lyNet'), cumPct: total(list, 'cumAmt', 'cumNet'),
+      wPct: weeks.map((w, i) => pctOf(list.reduce((s, r) => s + (r.wAmt[i] && r.wNet[i] ? r.wAmt[i] : 0), 0), list.reduce((s, r) => s + (r.wAmt[i] && r.wNet[i] ? r.wNet[i] : 0), 0))),
+    };
+  });
   const brandPork = brand.gMeat ? brand.gPork / brand.gMeat * 100 : 0;
 
   // ---- 지표 표 렌더 ----
   // 강조 체계(참고: 엑셀 조건부서식 데이터바·Tabler progress-in-table·Grafana bar gauge):
   //  주차 셀 = 배경 없이 글자색만(기준 이하 초록/+2%p 초과 빨강) — 색 면적은 포인트 컬럼에 양보
-  //  월 누적 = 유일한 배경 신호등 / 목표대비 = 부호색 볼드 + 0기준 미니바(매출 대시보드 오차율과 같은 문법)
+  //  월 누적 = 유일한 배경 신호등 / 피어대비 = 부호색 볼드 + 0기준 미니바(매출 대시보드 오차율과 같은 문법)
   //  축산 인당 = 연파랑 데이터바(크기 비교) / 돼지고기 비중 = 초록 데이터바(높을수록 좋음)
   const G = 'rgba(46,160,67,.14)', Y = 'rgba(255,193,7,.18)', R = 'rgba(248,81,73,.16)';
-  // 주차 셀 글자색: 목표 이하 = 선명한 초록 볼드 / 목표 +5%p 이상 = 빨강 볼드 / 그 사이 = 기본 흑색
+  // 주차 셀 글자색: 피어 평균 이하 = 선명한 초록 볼드 / 피어 +5%p 이상 = 빨강 볼드 / 그 사이 = 기본 흑색
   const pctTd = (pct, base) => {
     if (pct == null) return '<td style="text-align:center;color:var(--muted)">—</td>';
     let st = '';
@@ -4950,33 +4975,27 @@ async function loadStoreDash() {
     return `<td style="text-align:center">${perCap != null ? fmtNum(perCap, 0) : '—'}</td>` + meatTd +
       `<td style="text-align:center">${cpg != null ? cpg.toFixed(1) : '—'}</td>` + porkTd;
   };
-  let H = `<colgroup><col style="width:120px">${weeks.map(() => '<col style="width:64px">').join('')}<col style="width:70px"><col style="width:60px"><col style="width:76px"><col style="width:86px"><col style="width:86px"><col style="width:76px"><col style="width:80px"></colgroup>`;
-  H += `<thead><tr><th>매장명</th>${weeks.map(w => `<th title="${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}">${w.mLabel.replace('월 ', '월<br>')}</th>`).join('')}<th>${mm}월 누적</th><th>목표</th><th>목표대비</th><th>인당소비량<br>g</th><th>축산 인당<br>g</th><th>축산<br>g당원가</th><th>돼지고기<br>비중</th></tr></thead><tbody>`;
-  const brandRow = `<tr style="font-weight:700;background:rgba(0,0,0,.03)"><td>브랜드 평균</td>` +
-    brand.wPct.map(p => pctTd(p, null)).join('') + pctTd(brand.cumPct, null) +
-    `<td style="text-align:center;color:var(--muted)">—</td><td style="text-align:center;color:var(--muted)">—</td>` + metric(brand, true) + '</tr>';
-  H += brandRow;
-  const maxDiff = Math.max(...rows.map(r => {
-    const t = targetBy.get(r.code);
-    return (t != null && r.cumPct != null) ? Math.abs(r.cumPct - t) : 0;
-  }), 1);
+  let H = `<colgroup><col style="width:120px"><col style="width:70px">${weeks.map(() => '<col style="width:64px">').join('')}<col style="width:70px"><col style="width:66px"><col style="width:112px"><col style="width:86px"><col style="width:86px"><col style="width:76px"><col style="width:80px"></colgroup>`;
+  H += `<thead><tr><th>매장명</th><th>${pm}월 누적</th>${weeks.map((w, i) => `<th title="${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}">${mm}월<br>${i + 1}주차</th>`).join('')}<th>${mm}월 누적</th><th title="${yy - 1}년 ${mm}월 전체">전년<br>원가율</th><th title="${mm}월 누적 원가율 − 같은 모델(프리미엄/일반/199-229) 매장 평균 원가율">피어대비</th><th>인당소비량<br>g</th><th>축산 인당<br>g</th><th>축산<br>g당원가</th><th>돼지고기<br>비중</th></tr></thead><tbody>`;
+  const cumTd = (pct, base) => `<td style="text-align:center;font-weight:700;background:${pct == null ? '' : (base != null && pct - base <= 0) ? G : (base != null && pct - base >= 5) ? R : Y}">${pct != null ? pct.toFixed(1) + '%' : '—'}</td>`;
+  const lyTd = pct => `<td style="text-align:center;color:var(--muted)">${pct != null ? pct.toFixed(1) + '%' : '—'}</td>`;
+  H += `<tr style="font-weight:700;background:rgba(0,0,0,.03)"><td>브랜드 평균</td>` + pctTd(brand.prevPct, null) +
+    brand.wPct.map(p => pctTd(p, null)).join('') + pctTd(brand.cumPct, null) + lyTd(brand.lyPct) +
+    `<td style="text-align:center;color:var(--muted)">—</td>` + metric(brand, true) + '</tr>';
+  const diffOf = r => (r.cumPct != null && peers[r.type].cumPct != null) ? r.cumPct - peers[r.type].cumPct : null;
+  const maxDiff = Math.max(...rows.map(r => Math.abs(diffOf(r) || 0)), 1);
   rows.forEach(r => {
-    const tgt = targetBy.get(r.code);
-    const base = tgt != null ? tgt : brand.cumPct;
-    const diff = (tgt != null && r.cumPct != null) ? r.cumPct - tgt : null;
+    const pe = peers[r.type], diff = diffOf(r), label = PIVOT_TIER_LABEL[r.type];
     const diffBar = diff == null ? '' :
-      ` <span style="display:inline-block;height:8px;border-radius:2px;vertical-align:1px;width:${Math.max(3, Math.round(Math.abs(diff) / maxDiff * 44))}px;background:${diff <= 0 ? '#2ea043' : '#d9534f'}"></span>`;
-    H += `<tr><td title="${esc(r.code)}">${esc(pivotShortName(r.name || r.code))}</td>` +
-      r.wPct.map(p => pctTd(p, base)).join('') +
-      `<td style="text-align:center;font-weight:700;background:${r.cumPct == null ? '' : (base != null && r.cumPct - base <= 0) ? G : (base != null && r.cumPct - base >= 5) ? R : Y}">${r.cumPct != null ? r.cumPct.toFixed(1) + '%' : '—'}</td>` +
-      `<td style="text-align:center;color:var(--muted)">${tgt != null ? tgt.toFixed(1) + '%' : '—'}</td>` +
-      `<td style="text-align:center;font-weight:700;white-space:nowrap;color:${diff == null ? 'var(--muted)' : diff <= 0 ? '#2ea043' : '#d9534f'}">${diff != null ? (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%p' : '—'}${diffBar}</td>` +
+      ` <span style="display:inline-block;height:8px;border-radius:2px;vertical-align:1px;width:${Math.max(3, Math.round(Math.abs(diff) / maxDiff * 36))}px;background:${diff <= 0 ? '#2ea043' : '#d9534f'}"></span>`;
+    H += `<tr><td title="${esc(r.code)} · ${label}">${esc(pivotShortName(r.name || r.code))}</td>` + pctTd(r.prevPct, pe.prevPct) +
+      r.wPct.map((p, i) => pctTd(p, pe.wPct[i])).join('') + cumTd(r.cumPct, pe.cumPct) + lyTd(r.lyPct) +
+      `<td title="${label} 평균 ${pe.cumPct != null ? pe.cumPct.toFixed(1) + '%' : '—'}" style="text-align:center;font-weight:700;white-space:nowrap;color:${diff == null ? 'var(--muted)' : diff <= 0 ? '#2ea043' : '#d9534f'}">${diff != null ? (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%p' : '—'}${diffBar}</td>` +
       metric(r) + '</tr>';
   });
   H += '</tbody>';
   $('#sdashTable').innerHTML = H;
-  $('#sdashHint').textContent = `최근 ${weeks.length}개 완결 주차 (화~월): ${weeks.map(w => `${w.mLabel} ${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}`).join(' · ')}` +
-    (targetBy.size ? '' : ' · 목표 원가율 미등록 — 등록되면 목표대비·색상이 그 기준으로 바뀝니다(현재는 브랜드 평균 대비)');
+  $('#sdashHint').textContent = `${pm}월 누적 · ${mm}월 주차(화~월): ${weeks.map((w, i) => `${i + 1}주차 ${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}`).join(' · ')} · 전년 = ${yy - 1}년 ${mm}월`;
 
   // ---- 신선자재 재고일수 (그 달의 마지막 자재 등록 주차 기준) ----
   const lastEnd = agg.lastEnd || '';
