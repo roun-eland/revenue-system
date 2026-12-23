@@ -313,8 +313,9 @@ $('logoutBtn').onclick = async () => { await sb.auth.signOut(); location.replace
 
 function showView(v) {
   document.querySelectorAll('#sfNav button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  for (const k of ['brand', 'daily', 'weekly', 'admin']) $('view-' + k).hidden = (k !== v);
+  for (const k of ['brand', 'addon', 'daily', 'weekly', 'admin']) $('view-' + k).hidden = (k !== v);
   if (v === 'weekly') renderWeekly();
+  if (v === 'addon') renderAddon();
 }
 document.querySelectorAll('#sfNav button').forEach(b => { if (!b.disabled) b.onclick = () => showView(b.dataset.view); });
 

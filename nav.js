@@ -23,7 +23,7 @@
     { id: 'pnl', label: '실적', mark: '실', href: 'pnl/', nav: '#plNav button', attr: 'view',
       items: [['est', '예상실적'], ['actual', '매장 아미스'], ['fb', '피드백'], ['submit', '실적 제출', 1], ['upload', '전표 업로드', 1]] },
     { id: 'sales', label: '매출', mark: '매', href: 'sales/', nav: '#sfNav button', attr: 'view',
-      items: [['brand', '브랜드 대시보드'], ['daily', '매장 일별'], ['weekly', '주차별 매출'], ['admin', '발행 관리', 1]] },
+      items: [['brand', '브랜드 대시보드'], ['addon', '추가판매'], ['daily', '매장 일별'], ['weekly', '주차별 매출'], ['admin', '발행 관리', 1]] },
     { id: 'labor', label: '생산성', mark: '생', href: 'labor/', nav: '#otNav button', attr: 'view',
       items: [['dash', '전사 대시보드'], ['presched', '사전 스케줄'], ['feedback', '매장 피드백'], ['actual', '실적 입력', 1]] },
     { id: 'cost', label: '원가', mark: '원', href: 'cost/', nav: '.tab-nav .tab-btn', attr: 'tab',

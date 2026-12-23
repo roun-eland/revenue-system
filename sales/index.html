@@ -52,6 +52,7 @@
 
   <nav class="ot-nav" id="sfNav">
     <button data-view="brand" class="on">브랜드 대시보드</button>
+    <button data-view="addon">추가판매</button>
     <button data-view="daily">매장 일별</button>
     <button data-view="weekly">주차별 매출</button>
     <button data-view="admin">발행 관리</button>
@@ -76,6 +77,21 @@
       <div class="card">
         <div class="tblwrap" id="brandTable"></div>
         <p class="dnote">현재 예상매출 = 누적 매출 + 남은 날 예측 · 오차율 = 현재 예상매출 ÷ 월초 예상매출 − 1 — 바 길이는 0 기준 벌어진 정도(<span style="color:var(--good)">+초록</span>/<span style="color:var(--crit)">−빨강</span>) · 동일매장 성장율 = 전년 같은 요일 기간 대비(공휴일 제외), <span style="color:var(--crit)">음수 빨강</span>·<span style="color:var(--warn)">0~5% 주황</span>·<span style="color:var(--good)">5%↑ 초록</span>, 전년 실적 없는 매장은 —. 행 클릭 → 매장 일별.</p>
+      </div>
+    </section>
+
+    <!-- V1b 추가판매 -->
+    <section id="view-addon" class="view" hidden>
+      <h2>추가판매</h2>
+      <p class="view-sub">반반냄비·코스업 선택율과 금액 (주차 = 화~월, 월말 마감)</p>
+      <div class="plan-actions" style="margin:0 0 14px">
+        <label class="fld" style="min-width:160px">조회 월<select id="adMonth"></select></label>
+        <button id="adExportBtn" class="btn btn-sm" type="button" style="align-self:flex-end">엑셀 다운로드 ⬇</button>
+        <div id="adNote" style="flex:1;min-width:260px;align-self:flex-end;font-size:12px;color:var(--muted)"></div>
+      </div>
+      <div class="card">
+        <div class="tblwrap" id="adTable"></div>
+        <p class="dnote">선택율 = 성인 샤브 식사 수 대비 (어린이·무료식사권 제외) · 반반냄비 = 육수 2가지 + 냄비 변경, 금액은 추가 금액(2가지당 1,000원 + 냄비 변경 매출, 할인 차감 전) · 코스업 = 와규&부채·양고기훠궈 코스, 금액은 코스 매출 · - = 코스 판매 없음</p>
       </div>
     </section>
 
@@ -128,6 +144,19 @@
         </div>
         <p class="dnote">모델 v1(sfv1): 매장별 최근 4주 요일 중앙값 × 계절비(전년 동월/전월) × 공휴일계수 × 대목일 달력(월 합계 유지) × 추세(±10%). 199 매장은 2025-09 가격모델 전환 이후 데이터만 사용. 동부산(신규)은 프리미어 평균 가정치.</p>
       </div>
+      <div class="card" style="margin-bottom:14px">
+        <h3 style="margin:0 0 8px">추가판매 주차 데이터</h3>
+        <div class="plan-actions">
+          <label class="fld" style="min-width:150px">월<select id="adUpMonth"></select></label>
+          <label class="fld" style="min-width:200px">주차<select id="adUpWeek"></select></label>
+          <button id="adUpBtn" class="btn btn-green" type="button" style="align-self:flex-end">파일 올리기</button>
+          <input type="file" id="adUpFile" accept=".xlsx,.xls" hidden>
+          <span class="plan-msg" id="adUpMsg" style="align-self:flex-end"></span>
+        </div>
+        <p class="dnote">EATS "상세메뉴매출조회(매장별)"를 <b>선택한 주차 기간으로 조회</b>해 받은 파일. 같은 주차를 다시 올리면 교체됩니다.</p>
+        <div id="adUpStatus" style="font-size:12px;line-height:1.8;color:var(--muted)"></div>
+      </div>
+
       <div class="card">
         <h3 style="margin:0 0 8px">발행 이력</h3>
         <div class="plan-actions" style="margin:0 0 8px">
@@ -143,11 +172,12 @@
 <div id="bootLoad"><i></i><span>불러오는 중…</span></div>
 <script>setTimeout(function(){var b=document.getElementById("bootLoad");if(b)b.style.display="none"},15000)</script>
 <script src="../vendor/supabase.min.js"></script>
-<script src="../nav.js?v=202612183400"></script>
+<script src="../nav.js?v=202612231500"></script>
 <script src="../vendor/chart.umd.min.js"></script>
 <script src="../vendor/xlsx.full.min.js"></script>
 <script src="../export-tables.js?v=202610021415"></script>
 <script src="../ot-seed.js?v=202612183500"></script>
-<script src="../sales.js?v=202612221000"></script>
+<script src="../sales.js?v=202612231500"></script>
+<script src="../sales-addon.js?v=202612231500"></script>
 </body>
 </html>
