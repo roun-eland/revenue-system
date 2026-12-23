@@ -801,11 +801,15 @@ function fbModel() {
   M.actF = evalTree(sfa);   // 점장님이 입력한 매장만 모은 확정 실적 — 합계 보기에서 GAP(매장예측)을 같은 매장끼리 비교하려고
   return { M, filled, useSnap };
 }
-const fbGapCell = v => {
-  if (v == null || !Math.round(v)) return '<td class="num"><span class="z">-</span></td>';
-  const big = Math.abs(v) >= FB_GAP_MIN;
-  return `<td class="num"${big ? ' style="color:var(--crit);font-weight:700"' : ''}>${v > 0 ? '+' : ''}${nf(v)}</td>`;
+// 금액 칸 + 비율 칸. 비율 차이(p)는 각 열의 매출액 대비 비율끼리 뺀 값(%p)
+const fbGapCell = (v, p) => {
+  const pt = p == null || !+p.toFixed(1) ? '' : (p > 0 ? '+' : '') + p.toFixed(1) + '%p';
+  const big = v != null && Math.abs(v) >= FB_GAP_MIN, st = big ? ' style="color:var(--crit);font-weight:700"' : '';
+  const amt = v == null || !Math.round(v) ? '<span class="z">-</span>' : (v > 0 ? '+' : '') + nf(v);
+  return `<td class="num"${st}>${amt}</td><td class="num r">${pt}</td>`;
 };
+// 매출액 대비 비율 차이(%p) — 어느 쪽이든 매출액이 없으면 비운다
+const fbPtDiff = (v, vBase, e, eBase) => vBase && eBase ? (v / vBase - e / eBase) * 100 : null;
 function renderFb() {
   const box = $('fbTable'); if (!box) return;
   const act = document.activeElement;
@@ -833,13 +837,16 @@ function renderFb() {
   const fcOk = one ? fcFilled(S.pick) : nFilled > 0;
   const Maf = one ? Ma : M.actF;   // 합계 보기의 GAP(매장예측)은 입력한 매장의 확정 실적과 비교
   const rows = visibleRows('main', true);
-  let h = `<table class="pnl" style="width:100%;min-width:${250 + 5 * 140}px"><colgroup><col style="width:250px">${'<col style="width:140px">'.repeat(5)}</colgroup><thead>` +
-    `<tr><th>${one ? esc(sname(S.pick)) : '로운 (전체 매장 합계)'} · ${ymL}</th><th class="num">월 확정 실적</th><th class="num">매장(예상)</th><th class="num">매장예측(점장님)</th><th class="num" title="확정 실적 − 매장(예상). +이면 실제가 더 컸음">GAP(매장)</th><th class="num" title="확정 실적 − 매장예측(점장님). +이면 실제가 더 컸음">GAP(매장예측)</th></tr>` +
-    `<tr><th>비고</th><th class="num">금액(원)</th><th class="num">금액(원)</th><th class="num">금액(원)</th><th class="num">확정 − 예상</th><th class="num">확정 − 점장예측</th></tr></thead><tbody>`;
+  let h = `<table class="pnl" style="width:100%;min-width:${250 + 5 * 188}px"><colgroup><col style="width:250px">${'<col style="width:124px"><col style="width:64px">'.repeat(5)}</colgroup><thead>` +
+    `<tr><th>${one ? esc(sname(S.pick)) : '로운 (전체 매장 합계)'} · ${ymL}</th><th colspan="2" class="ctr">월 확정 실적</th><th colspan="2" class="ctr">매장(예상)</th><th colspan="2" class="ctr">매장예측(점장님)</th><th colspan="2" class="ctr" title="확정 실적 − 매장(예상). +이면 실제가 더 컸음">GAP(매장)</th><th colspan="2" class="ctr" title="확정 실적 − 매장예측(점장님). +이면 실제가 더 컸음">GAP(매장예측)</th></tr>` +
+    `<tr><th>비고</th>${'<th class="num">금액(원)</th><th class="num">비율</th>'.repeat(3)}<th class="num">확정 − 예상</th><th class="num">비율차</th><th class="num">확정 − 점장예측</th><th class="num">비율차</th></tr></thead><tbody>`;
   for (const a of rows) {
     const v = Ma[a.code] || 0, e = Me[a.code] || 0, f = Mf[a.code] || 0;
-    h += `<tr class="${rowCls(a)}">${labelCell(a, 'main')}<td class="num">${nf(v)}</td><td class="num">${nf(e)}</td><td class="num">${fcOk ? nf(f) : '<span class="z">-</span>'}</td>` +
-      fbGapCell(hasAct ? v - e : null) + fbGapCell(hasAct && fcOk ? (Maf[a.code] || 0) - f : null) + '</tr>';
+    const rc = (x, base) => `<td class="num r">${a.code === 'gross' ? '' : pf(x, base)}</td>`, noPt = a.code === 'gross';
+    const vf = Maf[a.code] || 0;
+    h += `<tr class="${rowCls(a)}">${labelCell(a, 'main')}<td class="num">${nf(v)}</td>${rc(v, Ma.sales)}<td class="num">${nf(e)}</td>${rc(e, Me.sales)}<td class="num">${fcOk ? nf(f) : '<span class="z">-</span>'}</td>${rc(fcOk ? f : 0, Mf.sales)}` +
+      fbGapCell(hasAct ? v - e : null, hasAct && !noPt && Math.round(v) ? fbPtDiff(v, Ma.sales, e, Me.sales) : null) +
+      fbGapCell(hasAct && fcOk ? vf - f : null, hasAct && fcOk && !noPt && Math.round(vf) ? fbPtDiff(vf, Maf.sales, f, Mf.sales) : null) + '</tr>';
   }
   box.innerHTML = h + '</tbody></table>';
   box.querySelectorAll('td.nm[data-fold]').forEach(td => { td.onclick = () => { const k = td.dataset.fold; if (S.folded.has(k)) S.folded.delete(k); else S.folded.add(k); renderFb(); }; });
