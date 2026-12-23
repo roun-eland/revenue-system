@@ -65,7 +65,7 @@ function adModel(ym, data) {
 }
 
 const adRate = v => (v == null ? '' : v === '-' ? '-' : (v * 100).toFixed(1) + '%');
-const adAmt = v => (v == null ? '' : v === '-' ? '-' : Math.round(v).toLocaleString('ko-KR'));
+const adAmt = v => (v == null ? '' : v === '-' ? '-' : Math.round(v / 10000).toLocaleString('ko-KR') + '만'); // 화면만 만원 단위(열 잘림 방지), 엑셀은 원 단위
 
 async function renderAddon() {
   const ym = $('adMonth').value, box = $('adTable');
