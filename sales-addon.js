@@ -85,8 +85,7 @@ async function renderAddon() {
   }).join('');
   const tr = (r, isTotal) => `<tr${isTotal ? ' class="tot"' : ''}><td class="nm">${r.name}</td>${cells(r.banban)}${cells(r.course)}</tr>`;
   box.innerHTML = `
-    <table class="ad" style="min-width:${96 + n * 2 * 108}px">
-      <colgroup><col style="width:96px">${'<col style="width:44px"><col style="width:64px">'.repeat(n * 2)}</colgroup>
+    <table class="ad">
       <thead>
         <tr><th rowspan="3">매장명</th><th colspan="${n * 2}" class="b">반반냄비</th><th colspan="${n * 2}" class="b">코스업</th></tr>
         <tr>${[...heads, ...heads].map((h, k) => `<th colspan="2" class="${k % n ? 'g' : 'b'}">${h}</th>`).join('')}</tr>
