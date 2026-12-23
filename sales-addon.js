@@ -70,25 +70,27 @@ async function renderAddon() {
   let data;
   try { data = await adLoad(ym, true); } catch (e) { box.innerHTML = `<div class="placeholder-box">불러오기 실패: ${e.message}</div>`; return; }
   if ($('adMonth').value !== ym) return;
-  const m = adModel(ym, data), n = m.weeks.length + 1;
+  const m = adModel(ym, data);
   const done = m.weeks.filter(w => data.some(r => r.period_end === w.end));
   $('adNote').textContent = done.length
     ? `${ymLabel(ym)} 반영: ${done.map(w => `${w.label}(${w.range})`).join(', ')}`
     : `${ymLabel(ym)}은 아직 올린 주차가 없습니다. 발행 관리에서 업로드하세요.`;
-  const heads = [...m.weeks.map(w => `${w.label}<br><span style="font-weight:400">${w.range}</span>`), '누적'];
-  const cells = (list, bold) => list.map((c, i) => {
-    const bg = i === list.length - 1 ? 'background:#f6f9ef;' : '';
-    return `<td style="text-align:right;border-left:1px solid #ddd;${bg}">${adRate(c[0])}</td><td style="text-align:right;${bg}">${adAmt(c[1])}</td>`;
+  // 화면은 한눈에 보이도록 올린 주차 + 누적만 (엑셀은 전 주차)
+  const show = [...m.weeks.map((w, i) => (done.includes(w) ? i : -1)).filter(i => i >= 0), m.weeks.length];
+  const n = show.length;
+  const heads = show.map(i => (i < m.weeks.length ? `${m.weeks[i].label} <small>${m.weeks[i].range}</small>` : '누적'));
+  const cells = list => show.map((i, k) => {
+    const sum = i === m.weeks.length ? ' sum' : '';
+    return `<td class="${k ? 'g' : 'b'}${sum}">${adRate(list[i][0])}</td><td class="${sum}">${adAmt(list[i][1])}</td>`;
   }).join('');
-  const tr = (r, isTotal) => `<tr${isTotal ? ' style="font-weight:700;background:#f4f4f4"' : ''}><td>${r.code}</td><td>${r.name}</td>${cells(r.banban)}${cells(r.course)}</tr>`;
-  const group = `<th colspan="2" style="text-align:center">`;
+  const tr = (r, isTotal) => `<tr${isTotal ? ' class="tot"' : ''}><td class="nm">${r.name}</td>${cells(r.banban)}${cells(r.course)}</tr>`;
   box.innerHTML = `
-    <table class="data-table" style="min-width:${180 + n * 2 * 134}px;white-space:nowrap">
-      <colgroup><col style="width:66px"><col style="width:100px">${'<col style="width:54px"><col style="width:80px">'.repeat(n * 2)}</colgroup>
+    <table class="ad" style="min-width:${96 + n * 2 * 108}px">
+      <colgroup><col style="width:96px">${'<col style="width:44px"><col style="width:64px">'.repeat(n * 2)}</colgroup>
       <thead>
-        <tr><th rowspan="3">코드</th><th rowspan="3">매장명</th><th colspan="${n * 2}" style="text-align:center">반반냄비</th><th colspan="${n * 2}" style="text-align:center">코스업</th></tr>
-        <tr>${[...heads, ...heads].map(h => `${group}${h}</th>`).join('')}</tr>
-        <tr>${'<th>선택율</th><th>금액</th>'.repeat(n * 2)}</tr>
+        <tr><th rowspan="3">매장명</th><th colspan="${n * 2}" class="b">반반냄비</th><th colspan="${n * 2}" class="b">코스업</th></tr>
+        <tr>${[...heads, ...heads].map((h, k) => `<th colspan="2" class="${k % n ? 'g' : 'b'}">${h}</th>`).join('')}</tr>
+        <tr>${Array.from({ length: n * 2 }, (_, k) => `<th class="${k % n ? 'g' : 'b'}">선택율</th><th>금액</th>`).join('')}</tr>
       </thead>
       <tbody>${m.rows.map(r => tr(r)).join('')}${tr(m.total, true)}</tbody>
     </table>`;
