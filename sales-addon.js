@@ -5,13 +5,16 @@ const AD_COURSE = /^RU06011[678]$|^RU25000[123]$/; // 와규&부채 코스, 양�
 const AD_CHANGE = 'RU060025';                      // *냄비 변경
 const AD_BANBAN_DIFF = 1000;                       // 육수 2가지 - 1가지 가격 차
 
+// 추가판매에서만 쓰는 예외: 여기 적은 컷은 건너뛰어 다음 주차와 합친다 (2026-12-23 사용자: 11월 1주차 = 11/1~11/9)
+const AD_SKIP_CUTS = ['2026-11-02'];
+
 let adCache = {};
 
 function adWeeks(ym) {
   const [year, month] = ym.split('-').map(Number);
   const isCut = d => d.getDay() === 1 || d.getDate() === new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
   const end = new Date(year, month, 0), cuts = [];
-  for (let d = new Date(year, month - 2, 1); d <= end; d.setDate(d.getDate() + 1)) if (isCut(d)) cuts.push(new Date(d));
+  for (let d = new Date(year, month - 2, 1); d <= end; d.setDate(d.getDate() + 1)) if (isCut(d) && !AD_SKIP_CUTS.includes(dStr(d))) cuts.push(new Date(d));
   const weeks = [];
   for (let i = 1; i < cuts.length; i++) {
     if (cuts[i].getMonth() + 1 !== month || cuts[i].getFullYear() !== year) continue;
