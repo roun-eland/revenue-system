@@ -165,7 +165,8 @@ function psVerdictBoard(code, r, partDays) {
 function psSummaryCard(r) {
   const st = PS_ST[r.st], has = r.plan > 0 && r.t1 > 0, v = has ? psVerdict(r.plan, r.t1) : 'none';
   const key = has ? v : 'none', gapPct = has ? Math.abs(r.gap * 100).toFixed(1) + '%' : '';
-  const axis = (r.t1 || 1) * 1.3, pos = x => Math.max(0, Math.min(100, x / axis * 100)).toFixed(1);
+  // 1차 목표가 가운데(50%): 1차 목표의 70%~130% 구간을 보여준다
+  const t = r.t1 || 1, pos = x => Math.max(0, Math.min(100, (x - t * 0.7) / (t * 0.6) * 100)).toFixed(1);
   const gauge = r.t1 ? `<div class="pd-gauge"><i style="width:${pos(r.t1)}%;background:#cdeeda"></i><i style="width:${pos(r.t1 * 1.15) - pos(r.t1)}%;background:#ffeaa8"></i><i style="flex:1;background:#ffd0cc"></i>
       ${r.plan ? `<span class="pd-dot" style="left:${pos(r.plan)}%;background:${PD_C[key]}"></span>` : ''}
       <span class="pd-tick" style="left:${pos(r.t2)}%">2차목표<br><b>${won(r.t2)}</b></span><span class="pd-tick" style="left:${pos(r.t1)}%">1차목표<br><b>${won(r.t1)}</b></span><span class="pd-tick" style="left:${pos(r.t1 * 1.15)}%">+15%<br><b>${won(r.t1 * 1.15)}</b></span></div>` : '';
@@ -339,7 +340,7 @@ function psCss() {
 .ps-t th.l,.ps-t td.l{text-align:left}.ps-t tr.rowlink{cursor:pointer}.ps-t tr.rowlink:hover{background:#f7f9f4}.ps-pos{color:#b32d2d;font-weight:700}.ps-neg{color:#2d7a0b;font-weight:700}
 .ps-t input.ps-in{height:28px;width:92px;text-align:right;font-size:13px;font-weight:500;padding:0 6px}.ps-note{font-size:12px;color:#666;line-height:1.7}.ps-warn{background:#fff8d6;border:1px solid #e8d675;padding:8px 12px;border-radius:4px;font-size:12px;margin:0 0 12px}
 @media(max-width:840px){.ps-cards{grid-template-columns:1fr 1fr}}
-.pd-ach{font-size:44px!important;vertical-align:-4px}.pd-board{margin:0 0 14px}.pd-line{display:grid;grid-template-columns:110px 1.4fr 1fr;gap:12px;align-items:center;border-left:5px solid;border-radius:8px;padding:10px 14px;margin-bottom:8px}
+.pd-ach{font-size:44px!important;vertical-align:-4px}.pd-board{margin:0 0 14px}.pd-line{display:grid;grid-template-columns:110px 380px minmax(0,1fr);gap:12px;align-items:center;border-left:5px solid;border-radius:8px;padding:10px 14px;margin-bottom:8px}
 .pd-line strong{font-size:15px}.pd-line small{color:#8a8f98;font-size:12px;margin-right:8px}.pd-tag{display:inline-block;border:1px solid;background:#fff;border-radius:14px;padding:3px 10px;margin:2px 6px 2px 0;font-size:13px;font-weight:600;white-space:nowrap}.pd-none{color:#aaa;font-size:13px}
 .pd-gap small{display:block;font-weight:400}
 @media(max-width:900px){.pd-line{grid-template-columns:1fr}}
