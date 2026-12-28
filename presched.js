@@ -3,7 +3,7 @@
 //  · 1차 목표 = 목표 생산성 곡선(labor-calc.js prodTargetAt) 기준 허용 시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준)
 //  · 2차 목표 = 브랜드 최종 경영목표 곡선(prodMgmtAt)
 //  · 판정: 1차 목표 대비 0% 이하 양호 / +10% 이하 개선필요 / +10~15% 즉시개선 / ±15% 이상 또는 전주 사용시간 대비 ±15% 이상 확인필요(승인 불가)
-//  · 저장: ot_sched_weeks(주·예상 매출 수정값·업로드 시각) + ot_sched_days(일·홀/주방별 시간 합계 + parts: 파트별 시간, 정직원 포함). 사람 이름·사번은 저장하지 않는다.
+//  · 저장: ot_sched_weeks(주·예상 매출 수정값·업로드 시각) + ot_sched_days(일·홀/주방별 시간 합계 + parts: 파트별 시간, 정직원 포함 + shifts: 근무별 파트·시작·종료·정직원 여부). 사람 이름·사번은 저장하지 않는다.
 // 요일·파트 목표 = 표준스케줄 V1(std-gen.js)이 만든 배치 비중 × 1차 허용 시간 (2026-12-28)
 // 의존: std-gen.js(stdGen), ot.js(sb, $, won, SF_RUNS, OT_DATA), labor-calc.js(prodTargetAt, prodMgmtAt, lcAddDay), ot-seed.js(OT_CLOSE_FROM, OT_OPEN_FROM, otHidden), vendor/xlsx
 
@@ -71,7 +71,8 @@ function psStdPlan(code, exp, t1) {
   const g = stdGen({ days: D.dates.map((d, i) => ({ sales: exp[i].v, wd: (psDow(d) + 6) % 7, hol: OT_HOLIDAYS.has(d) })), hours: t1, foh: ft.foh, boh: ft.boh });
   if (!g.mh) return null;
   const k = t1 / g.mh;
-  return { over: g.over, ft, days: g.days.map(o => ({ tgt: o.mh * k, parts: Object.fromEntries(Object.entries(o.parts).map(([p, h]) => [p, h * k])) })) };
+  const VP = { '콜·야채': '콜·프랩', '콜': '콜·프랩', '야채': '콜·프랩' };
+  return { over: g.over, ft, days: g.days.map(o => ({ shifts: o.shifts.map(x => ({ p: VP[x.p] || x.p, s: x.start, e: x.end })), tgt: o.mh * k, parts: Object.fromEntries(Object.entries(o.parts).map(([p, h]) => [p, h * k])) })) };
 }
 const psDayTgt = (r, i) => (r.std ? r.std.days[i].tgt : 0);
 
@@ -149,20 +150,16 @@ const psAch = (plan, tgt) => (plan > 0 && tgt > 0 ? Math.round(tgt / plan * 100)
 function psVerdictBoard(code, r, partDays) {
   if (!partDays.some(x => x.target && x.hasParts)) return '';
   const parts = PS_PARTS.map(k => ({ k, plan: partDays.reduce((t, x) => t + (x.plan[k] || 0), 0), tgt: partDays.reduce((t, x) => t + (x.target ? x.target[k] : 0), 0) })).filter(o => o.plan > 0 || o.tgt > 0);
-  const pd = PS_S.data.days[code] || {};
-  const days = PS_S.data.dates.map((d, i) => {
-    const plan = ['foh', 'boh'].reduce((t, p) => { const x = (pd[p] || {})[d] || {}; return t + (+x.ft_h || 0) + (+x.mate_h || 0) + (+x.mate_ot_h || 0); }, 0);
-    const tgt = psDayTgt(r, i);
-    return { k: `${psFmtD(d)}(${psWd(d)})`, plan, tgt };
-  }).filter(o => o.plan > 0 && o.tgt > 0);
+  const days = PS_S.data.dates.map((d, i) => { const x = psDayState(code, r, partDays, i); return { k: `${psFmtD(d)}(${psWd(d)})`, plan: x.plan, tgt: x.tgt, state: x.state }; });
+  const dayOf = st => days.filter(o => o.state === st);
   // 좋음 = 목표에서 ±10% 안
   const ok = o => o.tgt > 0 && Math.abs(o.plan / o.tgt - 1) <= PS.hiRed;
   const chips = (list, c, val) => list.length ? list.map(o => `<span class="pd-tag" style="color:${c};border-color:${c}55">${o.k}${val ? ` <b>${psGapH(o.plan - o.tgt)}</b>` : ''}</span>`).join('') : '<span class="pd-none">없음</span>';
   const line = (title, c, ps, ds, val) => `<div class="pd-line" style="border-left-color:${c};background:${c}0d"><strong style="color:${c}">${title}</strong><div><small>파트</small>${chips(ps, c, val)}</div><div><small>요일</small>${chips(ds, c, val)}</div></div>`;
   const over = l => l.filter(o => !ok(o) && o.plan > o.tgt).sort((a, b) => (b.plan - b.tgt) - (a.plan - a.tgt));
   const under = l => l.filter(o => !ok(o) && o.plan < o.tgt).sort((a, b) => (a.plan - a.tgt) - (b.plan - b.tgt));
-  return `<div class="card pd-board">${line('잘 맞음', PD_C.good, parts.filter(ok), days.filter(ok), false)}${line('사람이 많음', PD_C.bad, over(parts), over(days), true)}${line('사람이 부족', PD_C.check, under(parts), under(days), true)}
-    <p class="dnote" style="margin:4px 0 0">목표 시간의 ±10% 안이면 "잘 맞음"입니다.</p></div>`;
+  return `<div class="card pd-board">${line('잘 맞음', PD_C.good, parts.filter(ok), dayOf('ok'), false)}${line('사람이 많음', PD_C.bad, over(parts), dayOf('over'), true)}${line('사람이 부족', PD_C.check, under(parts), dayOf('short'), true)}${dayOf('mix').length ? line('배치 조정', PD_C.warn, [], dayOf('mix'), false) : ''}
+    <p class="dnote" style="margin:4px 0 0">파트는 목표의 ±10% 안이면 "잘 맞음", 요일 판정은 아래 요일별 설명과 같습니다.</p></div>`;
 }
 
 function psSummaryCard(r) {
@@ -219,25 +216,112 @@ function psPartSection(code, r) {
     <div class="card"><h3 class="pd-h">문제 발생 위치</h3>${issues.map(issue).join('') || '<p class="dnote">2시간 이상 차이 나는 파트가 없습니다.</p>'}</div></div>` };
 }
 
-// 요일별 카드 (예상 매출·메이트 OT 입력 포함)
+// ---------- 요일별 설명 (2026-12-28): 몇 시간 차이 → 어디가 문제 → 어느 근무를 고칠지 ----------
+const psClock = v => `${Math.floor(v)}:${String(Math.round((v % 1) * 60)).padStart(2, '0')}`;
+const psPaid = g => g - (g >= 8 ? 1 : g >= 4 ? 0.5 : 0);
+const psHeads = list => { const a = new Array(48).fill(0); for (const x of list) for (let i = Math.round(x.s * 2); i < Math.round(x.e * 2); i++) a[i]++; return a; };
+const psSlotAvg = (a, from, to) => { let t = 0, n = 0; for (let i = Math.round(from * 2); i < Math.round(to * 2); i++) { t += a[i]; n++; } return n ? t / n : 0; };
+
+// 넘치는 파트: 표준 배치보다 사람이 많은 시간대의 메이트 근무를 빼거나 줄인다
+function psCut(part, over, actual, std) {
+  const list = actual.filter(x => x.p === part).map(x => ({ ...x })), want = psHeads(std.filter(x => x.p === part)), out = [];
+  for (let n = 0; n < 3 && over >= 1.5; n++) {
+    const have = psHeads(list), excess = have.map((v, i) => v - want[i]);
+    let best = null;
+    list.forEach((x, j) => {
+      if (x.ft || x.gone) return;
+      const opts = [{ cut: x.h, from: x.s, to: x.e, ns: null }];
+      for (let t = 1.5; x.e - x.s - t >= 4; t += 0.5) {
+        const cut = x.h - psPaid(x.e - x.s - t); if (cut < 1.5) continue;
+        opts.push({ cut, from: x.s, to: x.s + t, ns: x.s + t, ne: x.e }, { cut, from: x.e - t, to: x.e, ns: x.s, ne: x.e - t });
+      }
+      for (const o of opts) {
+        if (o.cut > over + 1) continue;
+        // 표준 배치에 사람이 있어야 하는 시간이 비게 되는 안은 제외
+        let empties = false;
+        for (let k = Math.round(o.from * 2); k < Math.round(o.to * 2); k++) if (want[k] >= 1 && have[k] <= 1) empties = true;
+        if (empties) continue;
+        const score = psSlotAvg(excess, o.from, o.to) + Math.min(o.cut, over) / over * 0.6;
+        if (!best || score > best.score) best = { ...o, j, score };
+      }
+    });
+    if (!best) break;
+    const x = list[best.j], was = `${psClock(x.s)}~${psClock(x.e)}`;
+    if (best.ns == null) { out.push(`<b>${part} 메이트 ${was}</b> 근무 1건 빼기 (-${psNumH(best.cut)}h)`); list.splice(best.j, 1); }
+    else { out.push(`<b>${part} 메이트 ${was}</b> → ${psClock(best.ns)}~${psClock(best.ne)}로 줄이기 (-${psNumH(best.cut)}h)`); Object.assign(x, { s: best.ns, e: best.ne, h: x.h - best.cut, gone: true }); }
+    over -= best.cut;
+  }
+  return { out, left: over };
+}
+
+// 모자란 파트: 표준 배치보다 사람이 적은 시간대에 근무를 늘리거나 새로 넣는다
+function psAdd(part, under, actual, std) {
+  const list = actual.filter(x => x.p === part).map(x => ({ ...x })), want = psHeads(std.filter(x => x.p === part)), out = [];
+  for (let n = 0; n < 3 && under >= 1.5; n++) {
+    const have = psHeads(list), lack = want.map((v, i) => v - have[i]);
+    let best = null;
+    const take = o => { if (o.add > under + 1 || o.add < 1.5) return; const score = psSlotAvg(lack, o.from, o.to) + Math.min(o.add, under) / under * 0.6; if (!best || score > best.score) best = { ...o, score }; };
+    list.forEach((x, j) => {
+      if (x.ft || x.done) return;
+      for (let t = 1.5; t <= 4 && x.e - x.s + t <= 10; t += 0.5) {
+        const add = psPaid(x.e - x.s + t) - x.h;
+        if (x.e + t <= 22) take({ add, from: x.e, to: x.e + t, ns: x.s, ne: x.e + t, j });
+        if (x.s - t >= 9) take({ add, from: x.s - t, to: x.s, ns: x.s - t, ne: x.e, j });
+      }
+    });
+    for (let st = 9; st <= 18; st += 0.5) for (let len = 4; len <= 9 && st + len <= 22; len += 0.5) take({ add: psPaid(len), from: st, to: st + len, ns: st, ne: st + len, j: -1 });
+    if (!best) break;
+    if (best.j < 0) { out.push(`<b>${part} ${psClock(best.ns)}~${psClock(best.ne)}</b> 근무 1건 추가 (+${psNumH(best.add)}h)`); list.push({ p: part, s: best.ns, e: best.ne, h: best.add, done: true }); }
+    else { const x = list[best.j]; out.push(`<b>${part} 메이트 ${psClock(x.s)}~${psClock(x.e)}</b> → ${psClock(best.ns)}~${psClock(best.ne)}로 늘리기 (+${psNumH(best.add)}h)`); Object.assign(x, { s: best.ns, e: best.ne, h: x.h + best.add, done: true }); }
+    under -= best.add;
+  }
+  return { out, left: under };
+}
+
+// 하루 판정: 줄여야 함 / 늘려야 함(-15% 이하) / 배치 조정(총 시간은 괜찮지만 파트 차이 4h 이상) / 잘 짜임
+function psDayState(code, r, partDays, i) {
+  const D = PS_S.data, d = D.dates[i], pd = D.days[code] || {}, a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {};
+  const sumH = x => ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+x[k] || 0), 0);
+  const hall = sumH(a), kit = sumH(b), plan = hall + kit, tgt = psDayTgt(r, i), pr = partDays[i];
+  const parts = pr && pr.target && pr.hasParts ? PS_PARTS.map(k => ({ k, g: (pr.plan[k] || 0) - pr.target[k], tgt: pr.target[k], plan: pr.plan[k] || 0 })).filter(x => Math.abs(x.g) >= 2) : [];
+  const over = parts.filter(x => x.g > 0).sort((x, y) => y.g - x.g), under = parts.filter(x => x.g < 0).sort((x, y) => x.g - y.g);
+  const diff = plan - tgt, full = r.hasFoh && r.hasBoh;
+  const state = !(full && plan && tgt) ? 'wait' : diff >= 2 ? 'over' : diff / tgt <= -PS.check ? 'short' : parts.some(x => Math.abs(x.g) >= 4) ? 'mix' : 'ok';
+  return { d, a, b, hall, kit, plan, tgt, diff, over, under, state };
+}
+const PD_DAY = { over: ['bad', '줄여야 함'], short: ['check', '늘려야 함'], mix: ['warn', '배치 조정'], ok: ['good', '양호'], wait: ['none', '-'] };
+
 function psDayCards(code, r, partDays) {
-  const D = PS_S.data, pd = D.days[code] || {};
-  return D.dates.map((d, i) => {
-    const e = r.exp[i], a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {}, sumH = x => ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+x[k] || 0), 0);
-    const hall = sumH(a), kit = sumH(b), plan = hall + kit, tgt = psDayTgt(r, i);
-    const full = r.hasFoh && r.hasBoh, v = full && plan ? psVerdict(plan, tgt) : 'none', c = psTone(v, plan, tgt);
-    const hT = r.std ? r.std.days[i].parts['홀'] || 0 : 0, kT = tgt ? tgt - hT : 0;
-    const pr = partDays[i]; let chip = '';
-    if (pr && pr.target) {
-      const top = PS_PARTS.map(k => [k, (pr.plan[k] || 0) - pr.target[k]]).filter(x => x[1] >= 2).sort((x, y) => y[1] - x[1])[0];
-      if (top) chip = `<span class="pd-chip">${top[0]} ${psNumH(top[1])}h 초과</span>`;
+  return PS_S.data.dates.map((d, i) => {
+    const e = r.exp[i], x = psDayState(code, r, partDays, i), [c, label] = PD_DAY[x.state];
+    const hT = r.std ? r.std.days[i].parts['홀'] || 0 : 0;
+    const head = { over: `${psNumH(x.diff)}시간 줄여야 합니다`, short: `${psNumH(-x.diff)}시간 늘려야 합니다`, mix: x.over.length && x.under.length ? '총 시간은 괜찮지만 배치를 바꿔야 합니다' : x.under.length ? `${x.under[0].k} 근무가 부족합니다` : x.over.length ? `${x.over[0].k} 근무가 많습니다` : '배치를 확인해 주세요', ok: '잘 짜였습니다', wait: r.hasFoh && r.hasBoh ? '근무 또는 예상 매출이 없습니다' : '업로드 대기' }[x.state];
+    let body = '';
+    if (x.state !== 'wait') {
+      const say = (o, w) => `<b>${o.k} ${psNumH(Math.abs(o.g))}h ${w}</b> (목표 ${psNumH(o.tgt)}h, 계획 ${psNumH(o.plan)}h)`;
+      const probs = [...x.over.slice(0, 2).map(o => say(o, '많음')), ...x.under.slice(0, 2).map(o => say(o, '부족'))];
+      if (x.state !== 'ok' && probs.length) body += `<div class="pd-say"><em>문제</em><div>${probs.join(' · ')}</div></div>`;
+      if (x.state !== 'ok') {
+        const shifts = [...(x.a.shifts || []), ...(x.b.shifts || [])], std = r.std.days[i].shifts, todo = [];
+        const min = x.state === 'mix' ? 2 : 4; // 총 시간이 넘치거나 모자란 날은 반대 방향은 큰 것만
+        const cuts = x.over.filter(o => o.g >= (x.state === 'short' ? min : 2)).slice(0, 2), adds = x.under.filter(o => -o.g >= (x.state === 'over' ? min : 2)).slice(0, 2);
+        if (shifts.length) {
+          cuts.forEach(o => { const c2 = psCut(o.k, o.g, shifts, std); todo.push(...c2.out); if (!c2.out.length) todo.push(`${o.k} ${psNumH(o.g)}h 줄이기 — 메이트 근무만으로는 안 되어 정직원 근무 조정이 필요합니다`); });
+          adds.forEach(o => todo.push(...psAdd(o.k, -o.g, shifts, std).out));
+          body += `<div class="pd-say"><em>조정</em><ul>${todo.map(t => `<li>${t}</li>`).join('') || '<li>파트 차이가 작아 근무 1건 단위로 고칠 것은 없습니다.</li>'}</ul></div>`;
+        } else {
+          const words = [...cuts.map(o => `${o.k} ${psNumH(o.g)}h 줄이기`), ...adds.map(o => `${o.k} ${psNumH(-o.g)}h 늘리기`)];
+          body += `<div class="pd-say"><em>조정</em><div>${words.join(' · ') || `전체 ${psNumH(Math.abs(x.diff))}h 조정`}<small> — 스케줄 파일을 다시 올리면 몇 시 근무를 고칠지 표시합니다.</small></div></div>`;
+        }
+      }
     }
-    const ot = (p, x) => `<input type="number" class="ps-in" data-ot="${p}" data-d="${d}" min="0" step="0.5" value="${x.mate_ot_h || ''}" ${x.work_date ? '' : 'disabled title="먼저 스케줄을 올려 주세요"'}>`;
-    const seg = (name, t, x, has) => `<span class="pd-seg"><b>${name}</b> <small>목표</small> ${t ? psNumH(t) + 'h' : '-'} <small>계획</small> <b>${has ? psNumH(x) + 'h' : '-'}</b></span>`;
+    const ot = (p, v) => `<input type="number" class="ps-in" data-ot="${p}" data-d="${d}" min="0" step="0.5" value="${v.mate_ot_h || ''}" ${v.work_date ? '' : 'disabled title="먼저 스케줄을 올려 주세요"'}>`;
+    const num = (name, t, v, has) => `<span class="pd-seg"><b>${name}</b> <small>목표</small> ${t ? psNumH(t) + 'h' : '-'} <small>계획</small> <b>${has ? psNumH(v) + 'h' : '-'}</b></span>`;
     return `<div class="pd-day" style="background:${PD_BG[c]};border-color:${PD_C[c]}44;border-left-color:${PD_C[c]}">
-      <div class="pd-d1"><b class="pd-date">${psFmtD(d)} ${psWd(d)}</b><span><small>예상매출</small> ${e.v ? Math.round(e.v / 10000).toLocaleString('ko-KR') + '만' : '-'}</span>${chip}<span class="pd-right" style="color:${PD_C[c]}">${full && plan && tgt ? `<small>달성</small> <b>${psAch(plan, tgt)}%</b> <small>Gap</small> <b>${psGapH(plan - tgt)}</b>` : ''}</span></div>
-      <div class="pd-d2">${seg('전체', tgt, plan, plan)}${seg('홀', hT, hall, a.work_date)}${seg('주방', kT, kit, b.work_date)}<span class="pd-right"><span class="pd-pill" style="background:${PD_C[c]}">${v === 'none' ? (full ? '-' : '업로드 대기') : PD_LABEL[v]}</span></span></div>
-      <div class="pd-d3">예상매출 <input type="number" class="ps-in" data-sales="${d}" min="0" step="1" value="${Math.round(e.v / 10000) || ''}">만원 <em>${{ edit: '수정됨', forecast: '확정 예측', recent: '최근 평균', none: '-' }[e.src]}</em> <span>홀 메이트 OT ${ot('foh', a)}h</span><span>주방 메이트 OT ${ot('boh', b)}h</span></div></div>`;
+      <div class="pd-d1"><b class="pd-date">${psFmtD(d)} ${psWd(d)}</b><strong class="pd-title" style="color:${PD_C[c]}">${head}</strong><span class="pd-right"><span class="pd-pill" style="background:${PD_C[c]}">${label}</span></span></div>
+      <div class="pd-d2"><span><small>예상매출</small> ${e.v ? Math.round(e.v / 10000).toLocaleString('ko-KR') + '만' : '-'}</span>${num('전체', x.tgt, x.plan, x.plan)}${num('홀', hT, x.hall, x.a.work_date)}${num('주방', x.tgt ? x.tgt - hT : 0, x.kit, x.b.work_date)}</div>
+      ${body}
+      <div class="pd-d3">예상매출 <input type="number" class="ps-in" data-sales="${d}" min="0" step="1" value="${Math.round(e.v / 10000) || ''}">만원 <em>${{ edit: '수정됨', forecast: '확정 예측', recent: '최근 평균', none: '-' }[e.src]}</em> <span>홀 메이트 OT ${ot('foh', x.a)}h</span><span>주방 메이트 OT ${ot('boh', x.b)}h</span></div></div>`;
   }).join('');
 }
 
@@ -277,6 +361,7 @@ function psCss() {
 .pd-day{border:1px solid;border-left-width:5px;border-radius:10px;padding:12px 16px;margin-bottom:10px}
 .pd-d1,.pd-d2,.pd-d3{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.pd-d2{border-top:1px solid rgba(0,0,0,.07);margin-top:8px;padding-top:10px;gap:28px;font-size:14px}.pd-d3{margin-top:8px;font-size:12px;color:#777;gap:10px}.pd-d3 em{font-style:normal;font-size:11px}
 .pd-d3 span{margin-left:12px}.pd-d3 input.ps-in{width:72px;height:26px;background:#fff}
+.pd-title{font-size:17px}.pd-say{display:flex;gap:12px;margin-top:8px;font-size:14px;line-height:1.7}.pd-say em{font-style:normal;color:#8a8f98;font-size:12px;min-width:30px;padding-top:2px}.pd-say ul{margin:0;padding-left:18px}.pd-say small{color:#8a8f98}
 .pd-date{font-size:17px;min-width:78px}.pd-right{margin-left:auto}.pd-d1 .pd-right b{font-size:22px}.pd-chip{font-size:12px;font-weight:700;color:#b32d2d;background:#fff;border:1px solid #eee;border-radius:12px;padding:2px 10px}
 @media(max-width:1100px){.pd-cols,.pd-sum{grid-template-columns:1fr}.pd-row{grid-template-columns:1.3fr 1fr 1fr 1fr .8fr}.pd-bar{display:none}}`;
   document.head.appendChild(s);
@@ -360,12 +445,15 @@ function psRenderUp() {
     <p class="dnote" style="margin:0 0 8px">파일 하나를 올리면 홀·주방 근무를 나눠 저장합니다. 홀·주방 파일이 따로면 하나씩 올리면 됩니다(파일에 없는 쪽은 그대로 둡니다). 같은 주를 다시 올리면 덮어씁니다(메이트 OT는 유지).</p>
     <input type="file" id="psFile" accept=".up,.xlsx,.xls,.csv"><p class="plan-msg" id="psMsg" style="margin-top:8px"></p><div id="psPrev"></div></div>`;
   const ps = psPartSection(code, r);
+  const done = r.hasFoh && r.hasBoh, at = [r.fohAt, r.bohAt].filter(Boolean).sort().pop();
+  const atText = at ? new Date(at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const reup = done ? `<div class="plan-actions" style="margin:0 0 12px"><button class="btn" type="button" id="psReupBtn">스케줄 수정 업로드</button><span class="dnote">${atText ? `마지막 업로드 ${atText}` : ''}</span></div><div id="psReup" hidden>${upBox}</div>` : upBox;
   $('psBody').innerHTML = `<div class="ps-warn">임시 양식입니다. 로운 실제 스케줄 엑셀 양식을 받으면 읽는 부분만 바꿉니다. 사람 이름·사번은 읽지도 저장하지도 않습니다. 메이트 OT는 엑셀에 쓰지 말고 아래 요일별 칸에 직접 입력하세요.</div>
-    ${r.hasFoh && r.hasBoh ? '' : upBox}${psSummaryCard(r)}${psVerdictBoard(code, r, ps.days)}${ps.html}
+    ${reup}${psSummaryCard(r)}${psVerdictBoard(code, r, ps.days)}${ps.html}
     <h3 class="pd-h" style="margin-top:22px">요일별 인력 진단 <small>${r.name} · 주 1차 목표 ${r.t1 ? won(r.t1) : '-'}h를 표준스케줄 V1의 요일 배치대로 나눈 값</small></h3>
     ${psDayCards(code, r, ps.days)}
-    <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트+메이트 OT입니다.</p>
-    ${r.hasFoh && r.hasBoh ? upBox : ''}`;
+    <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트+메이트 OT입니다.</p>`;
+  const rb = $('psReupBtn'); if (rb) rb.onclick = () => { const box = document.getElementById('psReup'); box.hidden = !box.hidden; };
   $('psFile').onchange = e => psPick(e.target.files[0]);
   document.querySelectorAll('#psBody input[data-sales]').forEach(i => i.onchange = () => psSaveSales(i.dataset.sales, i.value));
   document.querySelectorAll('#psBody input[data-ot]').forEach(i => i.onchange = () => psSaveOt(i.dataset.ot, i.dataset.d, i.value));
@@ -385,6 +473,14 @@ function psParseDate(v, ws) {
   return null;
 }
 const psNum = v => { const n = parseFloat(String(v == null ? '' : v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : 0; };
+// 출근·퇴근: 9 / 16.5 / "09:30" / "0930" / 엑셀 시각(0~1) → 시(소수)
+function psTime(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') return v > 0 && v < 1 ? Math.round(v * 48) / 2 : v;
+  const t = String(v).trim(); let m;
+  if ((m = t.match(/^(\d{1,2}):(\d{2})/)) || (m = t.match(/^(\d{2})(\d{2})$/))) return +m[1] + +m[2] / 60;
+  const n = parseFloat(t); return isFinite(n) ? n : null;
+}
 function psPick(file) {
   const msg = $('psMsg'), prev = $('psPrev'); if (!file) return;
   msg.className = 'plan-msg'; msg.textContent = '읽는 중…'; prev.innerHTML = '';
@@ -393,15 +489,15 @@ function psPick(file) {
     try {
       const wb = XLSX.read(e.target.result, { type: 'array' }), rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
       const ws = PS_S.week, set = new Set(psWeekDates(ws)), out = { foh: {}, boh: {} }, noPartRows = []; let skipped = 0, srcNote = '';
-      const add = (part, d, v, ft, nm) => {
-        const o = out[part][d] = out[part][d] || { ft: 0, mate: 0, parts: nm == null ? null : {} };
+      const add = (part, d, v, ft, nm, from, to) => {
+        const o = out[part][d] = out[part][d] || { ft: 0, mate: 0, parts: nm == null ? null : {}, shifts: [] };
         if (ft) o.ft += v; else o.mate += v;
-        if (nm != null) { const k = psPartName(nm); o.parts[k] = (o.parts[k] || 0) + v; }
+        if (nm != null) { const k = psPartName(nm); o.parts[k] = (o.parts[k] || 0) + v; if (from != null && to > from) o.shifts.push({ p: k, s: from, e: to, h: v, ft: ft ? 1 : 0 }); }
       };
       const pi = rows.findIndex(r => r.includes('매장코드') && r.includes('근무시간'));
       if (pi >= 0) {
         // 애슐리 스케줄링 도구가 만드는 PartInfo_*.up (#파트정보_업로드): 행 = 사람×일. 이름·아이디 열은 읽지 않는다(저장 금지).
-        const h = rows[pi].map(c => String(c)), ix = n => h.indexOf(n), iD = ix('일자'), iT = ix('근무구분'), iAm = ix('오전파트'), iPm = ix('오후파트'), iH = ix('근무시간'), iS = ix('매장코드');
+        const h = rows[pi].map(c => String(c)), ix = n => h.indexOf(n), iD = ix('일자'), iT = ix('근무구분'), iAm = ix('오전파트'), iPm = ix('오후파트'), iH = ix('근무시간'), iS = ix('매장코드'), iIn = ix('출근'), iOut = ix('퇴근');
         const cls = p => !p ? '' : /홀/.test(p) ? 'foh' : 'boh', isFt = t => /정직원|정규|직원|관리/.test(t) && !/메이트|알바|파트타임/.test(t);
         const codes = new Set();
         for (const r of rows.slice(pi + 1)) {
@@ -412,7 +508,15 @@ function psPick(file) {
           const am = String(r[iAm] || '').trim(), pm = String(r[iPm] || '').trim(), ca = cls(am), cp = cls(pm);
           const sh = am && pm ? [[ca, hr / 2, am], [cp, hr / 2, pm]] : am ? [[ca, hr, am]] : pm ? [[cp, hr, pm]] : [['', hr, '']];
           const ft = isFt(String(r[iT] || '').trim());
-          for (const [c, v, nm] of sh) { if (c) add(c, d, v, ft, nm); else noPartRows.push([d, v, ft]); }
+          const a = iIn >= 0 ? psTime(r[iIn]) : null, b = iOut >= 0 ? psTime(r[iOut]) : null, timed = a != null && b != null && b > a;
+          // 오전·오후 파트가 다르면 근무를 반으로 나눠 적는다
+          const mid = timed ? Math.round((a + b)) / 2 : null;
+          // 오전·오후가 같은 파트면 근무 1건
+          if (sh.length > 1 && ca === cp && psPartName(am) === psPartName(pm)) sh.splice(0, 2, [ca, hr, am]);
+          sh.forEach(([c, v, nm], j) => {
+            const from = !timed ? null : sh.length > 1 && j ? mid : a, to = !timed ? null : sh.length > 1 && !j ? mid : b;
+            if (c) add(c, d, v, ft, nm, from, to); else noPartRows.push([d, v, ft, from, to]);
+          });
         }
         srcNote = ' · PartInfo(.up) 형식' + (codes.size ? ' · 파일 매장코드 ' + [...codes].join(',') : '');
       } else {
@@ -430,7 +534,7 @@ function psPick(file) {
       }
       // 파트가 안 적힌 근무는 한 번만 센다 — 파일에 근무가 더 많은 쪽(없으면 홀)
       const size = p => Object.values(out[p]).reduce((t, o) => t + o.ft + o.mate, 0), main = size('boh') > size('foh') ? 'boh' : 'foh';
-      noPartRows.forEach(([d, v, ft]) => add(main, d, v, ft, ''));
+      noPartRows.forEach(([d, v, ft, from, to]) => add(main, d, v, ft, '', from, to));
       const has = ['foh', 'boh'].filter(p => Object.keys(out[p]).length), label = { foh: '홀', boh: '주방' };
       if (!has.length) throw new Error(`이 주차(${psFmtD(ws)}~${psFmtD(lcAddDay(ws, 6))}) 날짜의 근무가 없습니다`);
       PS_S.parsed = { foh: has.includes('foh') ? out.foh : null, boh: has.includes('boh') ? out.boh : null };
@@ -450,7 +554,7 @@ async function psSaveParsed() {
     const now = new Date().toISOString(), dates = psWeekDates(ws);
     for (const part of has) {
       const old = (PS_S.data.days[code] || {})[part] || {}, out = parsed[part];
-      const rows = Object.keys(out).map(d => ({ store_code: code, work_date: d, part, ft_h: out[d].ft, mate_h: out[d].mate, parts: out[d].parts, mate_ot_h: old[d] ? +old[d].mate_ot_h || 0 : 0, updated_at: now }));
+      const rows = Object.keys(out).map(d => ({ store_code: code, work_date: d, part, ft_h: out[d].ft, mate_h: out[d].mate, parts: out[d].parts, shifts: out[d].shifts.length ? out[d].shifts : null, mate_ot_h: old[d] ? +old[d].mate_ot_h || 0 : 0, updated_at: now }));
       const del = await sb.from('ot_sched_days').delete().eq('store_code', code).eq('part', part).gte('work_date', dates[0]).lte('work_date', dates[6]); if (del.error) throw del.error;
       const ins = await sb.from('ot_sched_days').insert(rows); if (ins.error) throw ins.error;
     }
