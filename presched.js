@@ -159,7 +159,7 @@ function psVerdictBoard(code, r, partDays) {
   const over = l => l.filter(o => !ok(o) && o.plan > o.tgt).sort((a, b) => (b.plan - b.tgt) - (a.plan - a.tgt));
   const under = l => l.filter(o => !ok(o) && o.plan < o.tgt).sort((a, b) => (a.plan - a.tgt) - (b.plan - b.tgt));
   return `<div class="card pd-board">${line('잘 맞음', PD_C.good, parts.filter(ok), dayOf('ok'), false)}${line('사람이 많음', PD_C.bad, over(parts), dayOf('over'), true)}${line('사람이 부족', PD_C.check, under(parts), dayOf('short'), true)}${dayOf('mix').length ? line('배치 조정', PD_C.warn, [], dayOf('mix'), false) : ''}
-    <p class="dnote" style="margin:4px 0 0">파트는 목표의 ±10% 안이면 "잘 맞음", 요일 판정은 아래 요일별 설명과 같습니다.</p></div>`;
+    <p class="dnote" style="margin:4px 0 0">파트와 요일 총 시간은 목표의 ±10% 안이면 "잘 맞음"입니다. 총 시간은 맞아도 그날 어느 파트가 4시간 이상 어긋나면 "배치 조정"입니다.</p></div>`;
 }
 
 function psSummaryCard(r) {
@@ -279,7 +279,7 @@ function psAdd(part, under, actual, std) {
   return { out, left: under };
 }
 
-// 하루 판정: 줄여야 함 / 늘려야 함(-15% 이하) / 배치 조정(총 시간은 괜찮지만 파트 차이 4h 이상) / 잘 짜임
+// 하루 판정: 총 시간이 목표의 ±10%를 넘으면 줄여야 함·늘려야 함 / 안이면서 파트 차이 4h 이상이면 배치 조정 / 그 외 잘 짜임
 function psDayState(code, r, partDays, i) {
   const D = PS_S.data, d = D.dates[i], pd = D.days[code] || {}, a = (pd.foh && pd.foh[d]) || {}, b = (pd.boh && pd.boh[d]) || {};
   const sumH = x => ['ft_h', 'mate_h', 'mate_ot_h'].reduce((t, k) => t + (+x[k] || 0), 0);
@@ -287,7 +287,7 @@ function psDayState(code, r, partDays, i) {
   const parts = pr && pr.target && pr.hasParts ? PS_PARTS.map(k => ({ k, g: (pr.plan[k] || 0) - pr.target[k], tgt: pr.target[k], plan: pr.plan[k] || 0 })).filter(x => Math.abs(x.g) >= 2) : [];
   const over = parts.filter(x => x.g > 0).sort((x, y) => y.g - x.g), under = parts.filter(x => x.g < 0).sort((x, y) => x.g - y.g);
   const diff = plan - tgt, full = r.hasFoh && r.hasBoh;
-  const state = !(full && plan && tgt) ? 'wait' : diff >= 2 ? 'over' : diff / tgt <= -PS.check ? 'short' : parts.some(x => Math.abs(x.g) >= 4) ? 'mix' : 'ok';
+  const state = !(full && plan && tgt) ? 'wait' : diff / tgt > PS.hiRed ? 'over' : diff / tgt < -PS.hiRed ? 'short' : parts.some(x => Math.abs(x.g) >= 4) ? 'mix' : 'ok';
   return { d, a, b, hall, kit, plan, tgt, diff, over, under, state };
 }
 const PD_DAY = { over: ['bad', '줄여야 함'], short: ['check', '늘려야 함'], mix: ['warn', '배치 조정'], ok: ['good', '양호'], wait: ['none', '-'] };
