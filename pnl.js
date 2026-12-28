@@ -50,7 +50,7 @@ async function init() {
   $('plPick').onchange = () => { S.pick = $('plPick').value; renderAll(); };
   $('brTarget').onchange = () => { S.target = $('brTarget').value; renderAll(); };
   $('plMonth').onchange = () => loadMonth($('plMonth').value);
-  $('acScope').onchange = () => { S.acScope = $('acScope').value; S.actScrolled = false; renderAll(); if (S.tab === 'actual') showTab('actual'); };
+  $('acScope').onchange = () => { S.acScope = $('acScope').value; renderAll(); if (S.tab === 'actual') showTab('actual'); };
   $('upFile').onchange = () => glChoose($('upFile').files[0]);
   $('upSave').onclick = glSave;
   $('upRead').onclick = glPasteRead;
@@ -92,7 +92,7 @@ function showTab(t) {
   $('plNotesCard').hidden = !(brand || S.tab === 'actual');
   $('adjCard').hidden = !brand || !S.planner;
   renderAll();
-  if (S.tab === 'actual' && !S.actScrolled && $('actualTable').querySelector('table')) { const w = $('actualTable'); w.scrollLeft = w.scrollWidth; S.actScrolled = true; }   // 처음 열면 최근 월이 보이도록 오른쪽 끝으로
+  if (S.tab === 'actual') actScrollEnd();   // 최근 월이 보이도록 오른쪽 끝으로
 }
 
 // ---------- 데이터 ----------

@@ -10,7 +10,7 @@
 <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap"></noscript>
 <link rel="stylesheet" href="../ot.css?v=202611032300">
 <link rel="stylesheet" href="../nav.css?v=202610211230">
-<link rel="stylesheet" href="../pnl.css?v=202612290120">
+<link rel="stylesheet" href="../pnl.css?v=202612290200">
 <style>#bootLoad{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;gap:12px;background:#fff;color:#666;font:14px/1.4 "Malgun Gothic",sans-serif}#bootLoad i{width:20px;height:20px;border:3px solid #e3e3e3;border-top-color:#82dc28;border-radius:50%;animation:bootspin .8s linear infinite}@keyframes bootspin{to{transform:rotate(360deg)}}#appView:not([hidden]) ~ #bootLoad{display:none}</style>
 <style>#plSub{display:flex;gap:6px;margin:0 0 14px;flex-wrap:wrap}#plSub[hidden]{display:none}#plSub button{height:32px;padding:0 16px;border:1px solid var(--line);background:var(--surface);border-radius:16px;font-size:13px;cursor:pointer}#plSub button.on{background:#2f3030;color:#fff;border-color:#2f3030}</style>
 </head>
@@ -86,7 +86,8 @@
 
     <section id="view-actual" class="view" hidden>
       <h2>매장 아미스 — 월별 실적 추이</h2>
-      <p class="view-sub">받은 브랜드 실적(25년1월~)과 선택한 월의 예상실적을 한 표에 나란히 둡니다. 월마다 액(백만원)과 율(매출액 대비 %)을 같이 보여줍니다. 보기(대분류·주요·전체)와 계정 접기는 브랜드 탭과 같습니다. 브랜드 실적표는 백만원 단위로 받은 값이라 합계에 ±1~2 오차가 있을 수 있습니다.</p>
+      <p class="view-sub">받은 브랜드 실적(25년1월~)과 선택한 월의 예상실적을 한 표에 나란히 둡니다. 월마다 액과 율(매출액 대비 %)을 같이 보여줍니다. 전표 합계·매장별 실적·안분비는 원 단위, 받은 브랜드 실적표는 백만원 단위입니다. 보기(대분류·주요·전체)와 계정 접기는 브랜드 탭과 같습니다. 브랜드 실적표는 백만원 단위로 받은 값이라 합계에 ±1~2 오차가 있을 수 있습니다.</p>
+      <div id="acYear" role="group" aria-label="연도" style="display:inline-flex;margin:0 0 10px"></div>
       <div class="pnlwrap" id="actualTable"></div>
       <div id="actualNote" class="dnote-list"></div>
     </section>
@@ -160,8 +161,8 @@
 <script src="../ot-seed.js?v=202612183500"></script>
 <script src="../labor-calc.js?v=202612184600"></script>
 <script src="../pnl-accounts.js?v=202611041000"></script>
-<script src="../pnl-gl.js?v=202612182400"></script>
+<script src="../pnl-gl.js?v=202612290200"></script>
 <script src="../pnl-est.js?v=202612182800"></script>
-<script src="../pnl.js?v=202612290100"></script>
+<script src="../pnl.js?v=202612290200"></script>
 </body>
 </html>

@@ -26,11 +26,11 @@ table.pnl td.nm.has{cursor:pointer}
 table.pnl.small{table-layout:auto;width:100%}
 table.pnl.small thead th{position:static}
 table.pnl.small td:first-child,table.pnl.small thead th:first-child{position:static}
-#plMode,#plScope,#plUnit{display:inline-flex;gap:0;align-self:flex-end}
+#plMode,#plScope,#plUnit,#acYear{display:inline-flex;gap:0;align-self:flex-end}
 #plMode[hidden],#plScope[hidden],#plUnit[hidden]{display:none}
-#plMode button,#plScope button,#plUnit button{border:1px solid #cfcfcf;background:#fff;padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
-#plMode button+button,#plScope button+button,#plUnit button+button{border-left:0}
-#plMode button.on,#plScope button.on,#plUnit button.on{background:#1f2937;color:#fff;border-color:#1f2937}
+#plMode button,#plScope button,#plUnit button,#acYear button{border:1px solid #cfcfcf;background:#fff;padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
+#plMode button+button,#plScope button+button,#plUnit button+button,#acYear button+button{border-left:0}
+#plMode button.on,#plScope button.on,#plUnit button.on,#acYear button.on{background:#1f2937;color:#fff;border-color:#1f2937}
 #plNotes ul{margin:6px 0 0;padding-left:18px;font-size:12px;line-height:1.7;color:var(--muted)}
 .adjform{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:12px}
 .adjform .fld input,.adjform .fld select{min-width:0}

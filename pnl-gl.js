@@ -141,10 +141,26 @@ const glLeavesOf = a => { const p = PNL_BY[a.code]; return p.children.length ? p
 const glDrillable = a => S.glLeaves.size > 0 && glLeavesOf(a).some(c => S.glLeaves.has(c));
 
 // ---------- 실적 추이 표 ----------
+// 매장 아미스 연도 선택 (2026-12-29): 고르지 않았으면 예상 월의 연도를 보여 준다
+const AC_YEARS = ['2024', '2025', '2026', '2027'];
+const acYear = () => S.acYear || S.ym.slice(0, 4);
+function renderAcYear() {
+  const box = $('acYear'); if (!box) return;
+  box.innerHTML = [...AC_YEARS.map(y => [y, y.slice(2) + '년']), ['all', '전체 연도']].map(([v, n]) => `<button type="button" data-y="${v}"${v === acYear() ? ' class="on"' : ''}>${n}</button>`).join('');
+  box.querySelectorAll('button').forEach(b => { b.onclick = () => { S.acYear = b.dataset.y; renderAll(); }; });
+}
+// 보기 대상·연도·예상 월이 바뀌어 처음 그릴 때는 최근 월이 보이게 오른쪽 끝으로 (화면에 보일 때만)
+function actScrollEnd() {
+  const w = $('actualTable'), key = S.acScope + '|' + acYear() + '|' + S.ym;
+  if (S.actKey === key || !w.offsetWidth || !w.querySelector('table')) return;
+  w.scrollLeft = w.scrollWidth; S.actKey = key;
+}
+
 function renderActual(C) {
   const kind = acKind();
   const wrap = $('actualTable'), note = $('actualNote');
   if (!wrap) return;
+  renderAcYear();
   let cols = [], yms = [];
   if (kind === 'sheet') {
     yms = Object.keys(S.act).sort();
@@ -160,10 +176,14 @@ function renderActual(C) {
     cols = yms.map(y => ({ head: ymLabel(y), ym: y, M: d.M[y], est: false }));
     if (!yms.length) { wrap.innerHTML = '<p class="dnote" style="padding:12px">저장된 전표가 없습니다. "전표 업로드" 탭에서 올려 주세요.</p>'; note.innerHTML = ''; return; }
   }
-  if (!cols.length) { wrap.innerHTML = '<p class="dnote" style="padding:12px">월별 실적이 아직 없습니다.</p>'; note.innerHTML = ''; return; }
   const estM = kind === 'sheet' || kind === 'all' ? C.brand : kind === 'stores' ? C.total : kind === 'store' ? C.store[S.acScope] : null;
   if (estM) cols.push({ head: `${+S.ym.slice(5)}월 예상`, ym: null, M: estM, est: true });
-  const AW = 60, PW = 46, W = 250 + cols.length * (AW + PW) + 20;   // 월마다 액(백만원) / 율(매출액 대비 %) 두 칸
+  const yr = acYear();
+  if (yr !== 'all') cols = cols.filter(c => (c.ym || S.ym).startsWith(yr));
+  if (!cols.length) { wrap.innerHTML = `<p class="dnote" style="padding:12px">${yr === 'all' ? '월별 실적이 아직 없습니다.' : yr.slice(2) + '년 자료가 없습니다.'}</p>`; note.innerHTML = ''; return; }
+  // 받은 실적표는 백만원 단위 자료, 전표 합계·매장별 실적·안분비는 원 단위까지 보여 준다
+  const div = kind === 'sheet' ? 1e6 : 1;
+  const AW = kind === 'sheet' ? 64 : 112, PW = 56, W = 250 + cols.length * (AW + PW) + 20;   // 월마다 액 / 율(매출액 대비 %) 두 칸
   const withAlloc = kind === 'store' || kind === 'stores';
   if (withAlloc) {   // 열마다 안분비(음수) = −(안분 합계 × 매장 순매출 비율)
     const AL = S.glAlloc, ALE = C.AL, totE = C.total.sales || 0;
@@ -177,14 +197,14 @@ function renderActual(C) {
   const hid = glHiddenRows(kind);
   const baseOf = c => (c.M.sales && Math.round(c.M.sales / 1e6)) ? c.M.sales : kind === 'store' ? 0 : (S.act[c.ym] && S.act[c.ym].sales) || 0;
   let h = `<table class="pnl act" style="width:100%;min-width:${W}px"><colgroup><col style="width:250px">${cols.map(() => `<col style="width:${AW}px"><col style="width:${PW}px">`).join('')}</colgroup><thead>` +
-    `<tr><th rowspan="2">${esc(acLabel())} · 백만원</th>${cols.map(c => `<th colspan="2" class="ctr${c.est ? ' est' : ''}">${c.head}</th>`).join('')}</tr>` +
+    `<tr><th rowspan="2">${esc(acLabel())} · ${div === 1 ? '원' : '백만원'}</th>${cols.map(c => `<th colspan="2" class="ctr${c.est ? ' est' : ''}">${c.head}</th>`).join('')}</tr>` +
     `<tr>${cols.map(c => `<th class="num sub2${c.est ? ' est' : ''}">액</th><th class="num sub2${c.est ? ' est' : ''}">율</th>`).join('')}</tr></thead><tbody>`;
   for (const a of visibleRows(S.mode).filter(x => !hid.has(x.code))) {
     const dr = glDrillable(a);
     h += `<tr class="${rowCls(a)}">${labelCell(a, S.mode, withAlloc && a.code === 'op' ? 'op_ex' : null)}` + cols.map(c => {
       const v = c.M[a.code], base = baseOf(c);
-      const has = v != null && Math.round(v / 1e6) !== 0;
-      const amt = v == null ? '<span class="z">-</span>' : nf(v / 1e6);
+      const has = v != null && Math.round(v / div) !== 0;
+      const amt = v == null ? '<span class="z">-</span>' : nf(v / div);
       const rt = has && base ? (v / base * 100).toFixed(1) + '%' : '';
       const click = S.planner && dr && !c.est && c.ym && v != null && v !== 0;   // 전표 내역 보기는 기획자만 (인건비 전표 보호 — 조회 전용 계정은 DB도 막음)
       return `<td class="num${c.est ? ' est' : ''}${click ? ' drl' : ''}"${click ? ` data-code="${a.code}" data-ym="${c.ym}" title="눌러서 전표 내역 보기"` : ''}>${amt}</td><td class="num r${c.est ? ' est' : ''}">${rt}</td>`;
@@ -192,13 +212,14 @@ function renderActual(C) {
   }
   if (withAlloc) {
     // 마지막(영업이익) 줄 바로 뒤에 붙인다 — 영업이익이 마지막 보이는 줄이다(영업외 이하는 숨김)
-    const cell = (c, v, key) => { const base = baseOf(c), has = v != null && Math.round(v / 1e6) !== 0; return `<td class="num${c.est ? ' est' : ''}">${v == null ? '<span class="z">-</span>' : nf(v / 1e6)}</td><td class="num r${c.est ? ' est' : ''}">${has && base ? (v / base * 100).toFixed(1) + '%' : ''}</td>`; };
+    const cell = (c, v, key) => { const base = baseOf(c), has = v != null && Math.round(v / div) !== 0; return `<td class="num${c.est ? ' est' : ''}">${v == null ? '<span class="z">-</span>' : nf(v / div)}</td><td class="num r${c.est ? ' est' : ''}">${has && base ? (v / base * 100).toFixed(1) + '%' : ''}</td>`; };
     let ex = '';
     if (!S.folded.has('op_ex')) for (const [n, key] of [['브랜드 안분비', 'brand'], ['법인 안분비', 'corp']]) ex += `<tr class="l1 lf ex"><td class="nm" style="padding-left:20px"><span class="car"></span>${n}</td>` + cols.map(c => cell(c, c.al ? c.al[key] : null)).join('') + '</tr>';
     ex += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td>` + cols.map(c => cell(c, c.al ? (c.M.op || 0) + c.al.brand + c.al.corp : null)).join('') + '</tr>';
     h += ex;
   }
   wrap.innerHTML = h + '</tbody></table>';
+  actScrollEnd();
   wrap.querySelectorAll('td.drl').forEach(td => { td.onclick = () => openDrill(td.dataset.code, td.dataset.ym); });
   const li = [];
   if (kind === 'sheet') li.push('받은 브랜드 실적표(백만원)입니다. 칸을 누르면 같은 월의 전표 합계 내역을 볼 수 있습니다 (실적표와 반올림·분류 차이가 있을 수 있음).');
