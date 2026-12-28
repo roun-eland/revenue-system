@@ -8,6 +8,9 @@ const AD_BANBAN_DIFF = 1000;                       // 육수 2가지 - 1가지 �
 // 추가판매에서만 쓰는 예외: 여기 적은 컷은 건너뛰어 다음 주차와 합친다 (2026-12-23 사용자: 11월 1주차 = 11/1~11/9)
 const AD_SKIP_CUTS = ['2026-11-02'];
 
+// 누적 선택율 신호등 (2026-12-28 사용자): low 미만 빨강 / high 이상 초록, 사이는 표시 없음
+const AD_LAMP = { banban: { low: 45, high: 55 }, course: { low: 10, high: 15 } };
+
 let adCache = {};
 
 function adWeeks(ym) {
@@ -65,6 +68,13 @@ function adModel(ym, data) {
 }
 
 const adRate = v => (v == null ? '' : v === '-' ? '-' : (v * 100).toFixed(1) + '%');
+// 화면에 보이는(소수 1자리) 값으로 판정 — 44.96%가 '45.0%'로 보이면 빨강이 아니다
+function adLampCell(v, { low, high }) {
+  if (typeof v !== 'number') return adRate(v);
+  const p = Number((v * 100).toFixed(1)), color = p < low ? 'var(--crit)' : p >= high ? 'var(--good)' : '';
+  if (!color) return adRate(v);
+  return `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${color};vertical-align:middle;margin-right:5px"></span><span style="color:${color}">${adRate(v)}</span>`;
+}
 const adAmt = v => (v == null ? '' : v === '-' ? '-' : Math.round(v / 10000).toLocaleString('ko-KR') + '만'); // 화면만 만원 단위(열 잘림 방지), 엑셀은 원 단위
 
 async function renderAddon() {
@@ -82,11 +92,11 @@ async function renderAddon() {
   const show = [...m.weeks.map((w, i) => (done.includes(w) ? i : -1)).filter(i => i >= 0), m.weeks.length];
   const n = show.length;
   const heads = show.map(i => (i < m.weeks.length ? `${m.weeks[i].label} <small>${m.weeks[i].range}</small>` : '누적'));
-  const cells = list => show.map((i, k) => {
+  const cells = (list, lamp) => show.map((i, k) => {
     const sum = i === m.weeks.length ? ' sum' : '';
-    return `<td class="${k ? 'g' : 'b'}${sum}">${adRate(list[i][0])}</td><td class="${sum}">${adAmt(list[i][1])}</td>`;
+    return `<td class="${k ? 'g' : 'b'}${sum}">${sum ? adLampCell(list[i][0], lamp) : adRate(list[i][0])}</td><td class="${sum}">${adAmt(list[i][1])}</td>`;
   }).join('');
-  const tr = (r, isTotal) => `<tr${isTotal ? ' class="tot"' : ''}><td class="nm">${r.name}</td>${cells(r.banban)}${cells(r.course)}</tr>`;
+  const tr = (r, isTotal) => `<tr${isTotal ? ' class="tot"' : ''}><td class="nm">${r.name}</td>${cells(r.banban, AD_LAMP.banban)}${cells(r.course, AD_LAMP.course)}</tr>`;
   box.innerHTML = `
     <table class="ad">
       <thead>
