@@ -3,7 +3,7 @@
 //  · 1차 목표 = 목표 생산성 곡선(labor-calc.js prodTargetAt) 기준 허용 시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준)
 //  · 2차 목표 = 브랜드 최종 경영목표 곡선(prodMgmtAt)
 //  · 판정: 1차 목표 대비 0% 이하 양호 / +10% 이하 개선필요 / +10~15% 즉시개선 / ±15% 이상 또는 전주 사용시간 대비 ±15% 이상 확인필요(승인 불가)
-//  · 저장: ot_sched_weeks(주·예상 매출 수정값·업로드 시각) + ot_sched_days(일·파트별 시간 합계). 사람 이름·사번은 저장하지 않는다.
+//  · 저장: ot_sched_weeks(주·예상 매출 수정값·업로드 시각) + ot_sched_days(일·홀/주방별 시간 합계 + parts: 파트별 시간, 정직원 포함). 사람 이름·사번은 저장하지 않는다.
 // 의존: ot.js(sb, $, won, SF_RUNS, OT_DATA), labor-calc.js(prodTargetAt, prodMgmtAt, lcAddDay), ot-seed.js(OT_CLOSE_FROM, OT_OPEN_FROM, otHidden), vendor/xlsx
 
 const PS = { hiRed: 0.10, check: 0.15, fohShare: 0.55, weekDow: 1 /* 월요일 시작 */ };
@@ -88,6 +88,70 @@ function psDiag(code) {
   return { code, name: OT_DATA[code].name, exp, salesWeek, nOpen, x, t1, t2, hasFoh, hasBoh, foh, boh, plan, ot: otSum, prev, gap, wow, st, why,
     gF: hasFoh && t1 ? foh - tF : null, gB: hasBoh && t1 ? boh - tB : null, gAll: plan && t1 ? plan - t1 : null, fohAt: (D.weeks[code] || {}).foh_at, bohAt: (D.weeks[code] || {}).boh_at };
 }
+
+// ---------- 파트별 비교 (2026-12-28) ----------
+// 목표 = 그날 1차 허용 시간 × 표준계획표(평일/주말)의 파트 비중. 정직원도 맡은 파트에 포함(2026-12-28).
+const PS_PARTS = ['홀', '핫', '콜·프랩', '육절기', 'DMO', '기타·마감'];
+const PS_STD_PART = { '홀': '홀', '핫파트': '핫', '콜파트': '콜·프랩', '프랩': '콜·프랩', '육절기': '육절기', DMO: 'DMO' };
+function psPartName(name) {
+  const t = String(name || '');
+  if (/홀/.test(t)) return '홀';
+  if (/핫/.test(t)) return '핫';
+  if (/콜|프랩|프렙|야채/.test(t)) return '콜·프랩';
+  if (/육절|고기|육수/.test(t)) return '육절기';
+  if (/DMO|디엠오/i.test(t)) return 'DMO';
+  return '기타·마감';
+}
+function psStdShare(code, date) {
+  const st = typeof OT_STD !== 'undefined' && OT_STD[code]; if (!st) return null;
+  const key = stdDayKey({ hol: OT_HOLIDAYS.has(date), wd: (psDow(date) + 6) % 7 });
+  const sum = {}; let tot = 0;
+  for (const b of st[key].blocks) {
+    for (const i of b.slots) {
+      const c = stdCat(b.taskAt[i], b.p, b.ft); if (c === '밥차') continue;
+      const k = PS_STD_PART[c] || (b.p === '홀' ? '홀' : '기타·마감');
+      sum[k] = (sum[k] || 0) + 0.5; tot += 0.5;
+    }
+  }
+  if (!tot) return null;
+  for (const k in sum) sum[k] /= tot;
+  return sum;
+}
+function psPartDiag(code, r) {
+  const D = PS_S.data, pd = D.days[code] || {};
+  return D.dates.map((d, i) => {
+    const rows = ['foh', 'boh'].map(p => pd[p] && pd[p][d]).filter(Boolean), share = psStdShare(code, d);
+    const tgt = r.salesWeek ? r.t1 * r.exp[i].v / r.salesWeek : 0;
+    const plan = {}; let hasParts = false;
+    rows.forEach(x => { if (x.parts) { hasParts = true; for (const k in x.parts) plan[k] = (plan[k] || 0) + (+x.parts[k] || 0); } });
+    const target = {};
+    if (share && tgt) PS_PARTS.forEach(k => target[k] = tgt * (share[k] || 0));
+    return { d, plan, target: share && tgt ? target : null, hasParts };
+  });
+}
+function psPartTable(code, r) {
+  const head = '<h3 style="margin:22px 0 6px">파트별 비교 <span style="font-size:12px;font-weight:400;color:#888">· 정직원+메이트</span></h3>';
+  if (!r.hasFoh || !r.hasBoh) return head + '<p class="dnote">홀·주방 스케줄을 모두 올리면 표시합니다.</p>';
+  const days = psPartDiag(code, r);
+  if (!days.some(x => x.hasParts)) return head + '<p class="dnote">파트 정보가 없습니다. PartInfo(.up) 파일을 다시 올려 주세요.</p>';
+  if (!days.some(x => x.target)) return head + '<p class="dnote">표준계획표나 예상 매출이 없어 비교할 수 없습니다.</p>';
+  // 30분 단위로 반올림한 값으로 차이를 낸다(화면 숫자끼리 맞게)
+  const rd = v => Math.round(v * 2) / 2, n = v => rd(v).toLocaleString('ko-KR');
+  const diff = (p, t) => { const g = rd(p) - rd(t); return `<span class="${g >= 2 ? 'ps-pos' : g <= -2 ? 'ps-neg' : ''}">${g > 0 ? '+' : ''}${g.toLocaleString('ko-KR')}</span>`; };
+  const trs = PS_PARTS.map(k => {
+    let wp = 0, wt = 0;
+    const cells = days.map(x => {
+      const p = x.plan[k] || 0; if (!x.target) return `<td>${n(p)}</td>`;
+      wp += p; wt += x.target[k];
+      return `<td title="계획 ${n(p)}h · 목표 ${n(x.target[k])}h">${n(p)}<br><span style="font-size:11px">${diff(p, x.target[k])}</span></td>`;
+    }).join('');
+    return `<tr><td class="l"><b>${k}</b></td>${cells}<td><b>${n(wp)}</b></td><td>${n(wt)}</td><td>${diff(wp, wt)}</td></tr>`;
+  }).join('');
+  return head + `<div class="tblwrap"><table class="ps-t"><colgroup><col style="width:13%">${'<col style="width:8.5%">'.repeat(7)}<col style="width:9.5%"><col style="width:9.5%"><col style="width:8.5%"></colgroup>
+    <thead><tr><th class="l">파트</th>${psPartHead(days)}<th>주 계획</th><th>주 목표</th><th>차이</th></tr></thead><tbody>${trs}</tbody></table></div>
+    <p class="dnote">날짜 칸 = 계획 시간 / 목표와의 차이. 목표 = 그날 1차 허용 × 표준계획표의 파트 비중(평일·주말). 표준표에 파트 없이 "관리자"로만 적힌 주방 시간은 기타·마감에 들어갑니다. ±2시간 이상만 색으로 표시합니다. 메이트 OT 입력값은 빠져 있습니다.</p>`;
+}
+const psPartHead = days => days.map(x => `<th>${psFmtD(x.d)}(${psWd(x.d)})</th>`).join('');
 
 // ---------- 화면 뼈대 ----------
 function psCss() {
@@ -196,7 +260,7 @@ function psRenderUp() {
     <h3 style="margin:18px 0 6px">${r.name} 일간 진단 <span style="font-size:12px;font-weight:400;color:#888">· 주 1차 목표 ${r.t1 ? won(r.t1) : '-'}h를 일 예상 매출 비율로 나눈 값</span></h3>
     <div class="tblwrap"><table class="ps-t"><colgroup><col style="width:10%"><col style="width:20%"><col style="width:10%"><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:11%"><col style="width:9%"><col style="width:9%"></colgroup>
     <thead><tr><th class="l">날짜</th><th>예상 매출(만원)</th><th>1차 허용</th><th>홀 계획</th><th>홀 메이트 OT</th><th>주방 계획</th><th>주방 메이트 OT</th><th>계획 합계</th><th>Gap</th></tr></thead><tbody>${D.dates.map(dayRow).join('')}</tbody></table></div>
-    <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트이며, 메이트 OT 칸은 계획 합계에 더해집니다.</p>`;
+    <p class="plan-msg" id="psDayMsg"></p><p class="dnote">예상 매출 칸을 고치면 바로 저장됩니다(비우면 예측값으로 돌아감). 계획 시간은 정직원(OT 포함)+메이트이며, 메이트 OT 칸은 계획 합계에 더해집니다.</p>${psPartTable(code, r)}`;
   ['foh', 'boh'].forEach(p => { $('psFile_' + p).onchange = e => psPick(p, e.target.files[0]); });
   document.querySelectorAll('#psBody input[data-sales]').forEach(i => i.onchange = () => psSaveSales(i.dataset.sales, i.value));
   document.querySelectorAll('#psBody input[data-ot]').forEach(i => i.onchange = () => psSaveOt(i.dataset.ot, i.dataset.d, i.value));
@@ -237,12 +301,13 @@ function psPick(part, file) {
           if (!set.has(d)) { skipped++; continue; }
           if (iS >= 0 && r[iS] !== '' && r[iS] !== 0) codes.add(String(r[iS]));
           const am = String(r[iAm] || '').trim(), pm = String(r[iPm] || '').trim(), ca = cls(am), cp = cls(pm);
-          const sh = am && pm ? [[ca, hr / 2], [cp, hr / 2]] : am ? [[ca, hr]] : pm ? [[cp, hr]] : [['', hr]];
+          const sh = am && pm ? [[ca, hr / 2, am], [cp, hr / 2, pm]] : am ? [[ca, hr, am]] : pm ? [[cp, hr, pm]] : [['', hr, '']];
           const ft = isFt(String(r[iT] || '').trim());
-          for (const [c, v] of sh) {
+          for (const [c, v, nm] of sh) {
             if (c === '') noPart += v > 0 ? 1 : 0;
             if (c !== '' && c !== part) { otherPart++; continue; }
-            const o = out[d] = out[d] || { ft: 0, mate: 0 }; if (ft) o.ft += v; else o.mate += v;
+            const o = out[d] = out[d] || { ft: 0, mate: 0, parts: {} }; if (ft) o.ft += v; else o.mate += v;
+            const k = psPartName(nm); o.parts[k] = (o.parts[k] || 0) + v;
           }
         }
         srcNote = ' · PartInfo(.up) 형식' + (codes.size ? ' · 파일 매장코드 ' + [...codes].join(',') : '');
@@ -274,7 +339,7 @@ async function psSaveParsed(part) {
   msg.className = 'plan-msg'; msg.textContent = '저장 중…';
   try {
     const old = (PS_S.data.days[code] || {})[part] || {}, now = new Date().toISOString();
-    const rows = Object.keys(out).map(d => ({ store_code: code, work_date: d, part, ft_h: out[d].ft, mate_h: out[d].mate, mate_ot_h: old[d] ? +old[d].mate_ot_h || 0 : 0, updated_at: now }));
+    const rows = Object.keys(out).map(d => ({ store_code: code, work_date: d, part, ft_h: out[d].ft, mate_h: out[d].mate, parts: out[d].parts || null, mate_ot_h: old[d] ? +old[d].mate_ot_h || 0 : 0, updated_at: now }));
     const dates = psWeekDates(ws);
     const del = await sb.from('ot_sched_days').delete().eq('store_code', code).eq('part', part).gte('work_date', dates[0]).lte('work_date', dates[6]); if (del.error) throw del.error;
     const ins = await sb.from('ot_sched_days').insert(rows); if (ins.error) throw ins.error;
