@@ -469,6 +469,26 @@ function labelCell(a, mode, foldKey) {
 }
 const rowCls = a => `l${a.level}${a.children.length || a.calc ? ' sub' : ' lf'}${a.main ? ' mn' : ''}${['gp', 'op', 'net', 'true_net'].includes(a.id) ? ' key' : ''}`;
 
+// ---------- 주요 계정 한눈에 보기 (2026-12-29) ----------
+// 판관비 지급수수료·브랜드/법인 안분비 줄은 주요 계정에서 뺀다(금액은 판관비·안분 후 영업이익에 그대로 들어간다).
+const mainHidden = a => a.parent === PNL_ID.sga && a.label === '⑪ 지급수수료';
+// 행 높이를 화면에 맞춰 매출액~마지막 줄이 한 번에 보이게 한다. headH = 머리글 높이
+function fitVars(nRows, headH) {
+  const avail = window.innerHeight - headH - (document.body.classList.contains('pnl-big') ? 20 : 40);
+  const rh = Math.max(18, Math.min(30, Math.floor(avail / Math.max(1, nRows))));
+  return `--rh:${rh}px;--fs:${rh >= 24 ? 12.5 : rh >= 21 ? 12 : 11}px`;
+}
+const bigBtn = () => `<button type="button" class="pnl-bigbtn">${document.body.classList.contains('pnl-big') ? '✕ 닫기 (Esc)' : '⛶ 크게 보기'}</button>`;
+function toggleBig(on) {
+  if (document.body.classList.contains('pnl-big') === on) return;
+  document.body.classList.toggle('pnl-big', on);
+  renderAll();
+}
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.pnl-bigbtn')) toggleBig(!document.body.classList.contains('pnl-big')); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !(e.target.closest && e.target.closest('input,textarea'))) toggleBig(false); });
+let fitTimer = 0;
+window.addEventListener('resize', () => { clearTimeout(fitTimer); fitTimer = setTimeout(() => { if (S.D && !(document.activeElement && document.activeElement.closest('input,textarea'))) renderAll(); }, 250); });
+
 function renderAll() {
   document.querySelectorAll('#plMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
   document.querySelectorAll('#plScope button').forEach(b => b.classList.toggle('on', b.dataset.scope === S.scope));
@@ -581,6 +601,7 @@ function renderBrand(C) {
   $('view-store').hidden = !(S.tab === 'est' && S.sub2 === 'brand' && all);
   $('brandTable').hidden = all;
   if (all) return;
+  const main = S.mode === 'main';
   const t = S.target, isStore = t === 'total' || vs.includes(t);
   const M = t === 'total' ? C.total : t === 'abr' ? C.abr : t === 'acorp' ? C.acorp : t === 'special' ? C.special : C.store[t];
   const name = list.find(x => x[0] === t)[1];
@@ -591,8 +612,13 @@ function renderBrand(C) {
   const cw = hasWhy ? [230, 122, 68, 150] : [300, 140, 72, 0];   // 이유 열이 있으면 좁은 화면에서도 가로 스크롤 없이 보이게 줄인다
   const W = cw[0] + 2 * (cw[1] + cw[2]) + cw[3];
   let h = `<table class="pnl" style="width:${W}px;min-width:${W}px"><colgroup><col style="width:${cw[0]}px"><col style="width:${cw[1]}px"><col style="width:${cw[2]}px"><col style="width:${cw[1]}px"><col style="width:${cw[2]}px">${hasWhy ? `<col style="width:${cw[3]}px">` : ''}</colgroup>` +
-    `<thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상</th><th class="num">예상실적</th><th class="num">비율</th><th class="num">${esc(name)}</th><th class="num">비율</th>${hasWhy ? '<th>수정 이유</th>' : ''}</tr></thead><tbody>`;
+    `<thead><tr><th>로운 · ${S.ym.slice(0, 4)}년 ${+S.ym.slice(5)}월 예상 ${main ? bigBtn() : ''}</th><th class="num">예상실적</th><th class="num">비율</th><th class="num">${esc(name)}</th><th class="num">비율</th>${hasWhy ? '<th>수정 이유</th>' : ''}</tr></thead><tbody>`;
+  const AL = C.AL, totNet = C.total.sales || 0;
+  const whyPad = hasWhy ? '<td></td>' : '';
+  const allocOf = kind => AL && totNet ? -(AL[kind] * (M.sales || 0) / totNet) : null;
+  const afterRow = () => { const after = M.op + (allocOf('brand') || 0) + (allocOf('corp') || 0); return `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td><td class="num">${nf(C.brand.op)}</td><td class="num r">${pf(C.brand.op, C.brand.sales)}</td><td class="num">${nf(after)}</td><td class="num r">${pf(after, M.sales)}</td>${whyPad}</tr>`; };
   for (const a of visibleRows(S.mode)) {
+    if (main && mainHidden(a)) continue;
     const ed = S.planner && t === 'special' && editable(a, S.mode);
     const fx = S.planner && canFix && overridable(a, S.mode);
     const o = canFix ? ovs[a.code] : null, changed = !!o && o.amount != null;
@@ -603,24 +629,24 @@ function renderBrand(C) {
     }
     const shown = changed ? `<b style="color:#c2410c">${nf(M[a.code])}</b><span style="display:block;font-size:10px;color:var(--muted)">계산 ${nf(C.base[t][a.code])}</span>` : nf(M[a.code]);
     const attr = ed ? ` data-ed="${a.code}" title="눌러서 직접 입력 (Enter 저장, Esc 취소)"` : fx ? ` data-ov="${a.code}" title="눌러서 수정 (Enter 저장, Esc 취소, 비우면 계산값)"` : '';
-    h += `<tr class="${rowCls(a)}">${labelCell(a, S.mode, isStore && a.id === 'op' ? 'op_ex' : null)}` +
+    h += `<tr class="${rowCls(a)}">${labelCell(a, S.mode, isStore && !main && a.id === 'op' ? 'op_ex' : null)}` +
       `<td class="num">${nf(C.brand[a.code])}</td><td class="num r">${a.code === 'gross' ? '' : pf(C.brand[a.code], C.brand.sales)}</td>` +
       `<td class="num${ed || fx ? ' ed' : ''}"${attr}>${shown}</td><td class="num r">${a.code === 'gross' ? '' : pf(M[a.code], base)}</td>${why}</tr>`;
+    if (main && isStore && a.id === 'op') h += afterRow();   // 주요 계정: 안분 후 영업이익을 영업이익 바로 아래에
   }
-  const AL = C.AL, totNet = C.total.sales || 0;
-  const whyPad = hasWhy ? '<td></td>' : '';
-  if (isStore && !S.folded.has('op_ex')) {
-    const allocOf = kind => AL && totNet ? -(AL[kind] * (M.sales || 0) / totNet) : null;
+  if (!main && isStore && !S.folded.has('op_ex')) {
     for (const [n, kind] of [['브랜드 안분비', 'brand'], ['법인 안분비', 'corp']]) {
       const v = allocOf(kind);
       h += `<tr class="l1 lf ex"><td class="nm" style="padding-left:20px"><span class="car"></span>${n} <span class="pend">${AL ? (t === 'total' ? '전체' : '매출 비례 안분') : '데이터 대기'}</span></td><td class="num"></td><td class="num r"></td>` +
         (v == null ? '<td class="num"><span class="z">-</span></td><td class="num r"></td>' : `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`) + whyPad + '</tr>';
     }
-    const after = M.op + (allocOf('brand') || 0) + (allocOf('corp') || 0);
-    h += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td><td class="num">${nf(C.brand.op)}</td><td class="num r">${pf(C.brand.op, C.brand.sales)}</td><td class="num">${nf(after)}</td><td class="num r">${pf(after, M.sales)}</td>${whyPad}</tr>`;
+    h += afterRow();
   }
   const box = $('brandTable');
   box.innerHTML = h + '</tbody></table>';
+  box.classList.toggle('fit', main);
+  if (main) box.style.cssText = fitVars(box.querySelectorAll('tbody tr').length, 27);
+  else box.style.cssText = '';
   if (hasWhy && S.planner && S.mode === 'l1') box.insertAdjacentHTML('beforeend', '<p class="dnote">숫자를 고치거나 이유를 적으려면 위에서 "주요 계정" 또는 "전체 계정"을 누르세요.</p>');
   box.querySelectorAll('td[data-ov]').forEach(td => { td.onclick = () => startOvEdit(td, t); });
   box.querySelectorAll('textarea[data-why]').forEach(x => { fcAutoH(x); x.oninput = () => fcAutoH(x); x.onblur = () => saveOverride(t, x.dataset.why, { reason: x.value.trim() || null }); });
@@ -642,21 +668,20 @@ function renderStore(C) {
   const cw = one ? 128 : 112, pw = one ? 62 : 60;
   const W = 250 + colsDef.length * (cw + pw);
   let h = `<table class="pnl" style="${one ? `width:${W}px` : `width:100%;min-width:${W}px`}"><colgroup><col style="width:250px">${colsDef.map(() => `<col style="width:${cw}px"><col style="width:${pw}px">`).join('')}</colgroup><thead>` +
-    `<tr><th>매장코드</th>${colsDef.map(([, , code]) => `<th colspan="2" class="ctr">${code || '합계'}</th>`).join('')}</tr>` +
-    `<tr><th>매장명</th>${colsDef.map(([, n]) => `<th colspan="2" class="ctr">${esc(n)}</th>`).join('')}</tr>` +
+    `<tr><th>매장 ${bigBtn()}</th>${colsDef.map(([, n, code]) => `<th colspan="2" class="ctr">${esc(n)}${code ? ` <small>${code}</small>` : ''}</th>`).join('')}</tr>` +
     `<tr><th>비고</th>${colsDef.map(() => '<th class="num">금액(원)</th><th class="num">비율</th>').join('')}</tr></thead><tbody>`;
-  for (const a of visibleRows('main', true)) {
-    h += `<tr class="${rowCls(a)}">${labelCell(a, 'main', a.id === 'op' ? 'op_ex' : null)}` + colsDef.map(([, , , M]) => `<td class="num">${nf(M[a.code])}</td><td class="num r">${pf(M[a.code], M.sales)}</td>`).join('') + '</tr>';
-  }
-  // 영업이익 밑: 브랜드 안분비·법인 안분비 — 브랜드·법인 안분 합계를 매장 순매출 비율로 나눈다 → 안분 후 영업이익 (영업이익 줄을 눌러 접고 펼침)
+  // 주요 계정: 안분비 두 줄은 빼고, 안분 후 영업이익(영업이익 − 브랜드·법인 안분 합계를 매장 순매출 비율로)을 영업이익 바로 아래에 둔다
   const AL = C.AL, totNet = C.total.sales || 0;
   const allocOf = (M, kind) => AL && totNet ? -(AL[kind] * (M.sales || 0) / totNet) : null;
-  const allocCells = (M, kind) => { const v = allocOf(M, kind); return v == null ? '<td class="num"><span class="z">-</span></td><td class="num r"></td>' : `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`; };
-  if (!S.folded.has('op_ex')) {
-    for (const [n, kind] of [['브랜드 안분비', 'brand'], ['법인 안분비', 'corp']]) h += `<tr class="l1 lf ex"><td class="nm" style="padding-left:20px"><span class="car"></span>${n} <span class="pend">${AL ? '매출 비례 안분' : '데이터 대기'}</span></td>` + colsDef.map(([, , , M]) => allocCells(M, kind)).join('') + '</tr>';
+  for (const a of visibleRows('main', true)) {
+    if (mainHidden(a)) continue;
+    h += `<tr class="${rowCls(a)}">${labelCell(a, 'main', null)}` + colsDef.map(([, , , M]) => `<td class="num">${nf(M[a.code])}</td><td class="num r">${pf(M[a.code], M.sales)}</td>`).join('') + '</tr>';
+    if (a.id === 'op') h += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td>` + colsDef.map(([, , , M]) => { const v = M.op + (allocOf(M, 'brand') || 0) + (allocOf(M, 'corp') || 0); return `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`; }).join('') + '</tr>';
   }
-  h += `<tr class="l1 sub key"><td class="nm" style="padding-left:6px"><span class="car"></span>안분 후 영업이익</td>` + colsDef.map(([, , , M]) => { const v = M.op + (allocOf(M, 'brand') || 0) + (allocOf(M, 'corp') || 0); return `<td class="num">${nf(v)}</td><td class="num r">${pf(v, M.sales)}</td>`; }).join('') + '</tr>';
-  $('storeTable').innerHTML = h + '</tbody></table>';
+  const sbox = $('storeTable');
+  sbox.innerHTML = h + '</tbody></table>';
+  sbox.classList.add('fit');
+  sbox.style.cssText = fitVars(sbox.querySelectorAll('tbody tr').length, 54);
 }
 
 // ---------- 매장예측 (점장님이 직접 예상해 적는 손익) ----------

@@ -92,3 +92,15 @@ table.sub-kpi td.num{text-align:right}
 table.sub-kpi td .subin{width:90px}
 table.sub-kpi td.sub-ach,table.sub-kpi td.sub-gro{background:#eef1f7;font-weight:700;white-space:nowrap}
 .sub-good{color:#1a56db}.sub-bad{color:#c81e1e}
+/* 주요 계정 한눈에 보기 (2026-12-29): 행 높이 --rh 는 pnl.js fitVars 가 화면 높이에 맞춰 정한다 */
+.pnlwrap.fit{max-height:calc(100vh - 24px)}
+.pnlwrap.fit table.pnl{font-size:var(--fs)}
+.pnlwrap.fit table.pnl tbody td{padding-top:0;padding-bottom:0;height:var(--rh);line-height:calc(var(--rh) - 1px);box-sizing:border-box}
+.pnlwrap.fit table.pnl tbody td.plan{line-height:18px}
+.pnlwrap.fit table.pnl tbody .r{font-size:calc(var(--fs) - 1px)}
+table.pnl thead th small{font-weight:400;opacity:.65;font-size:10px}
+.pnl-bigbtn{margin-left:8px;font:inherit;font-size:11px;font-weight:600;line-height:16px;padding:1px 8px;border:1px solid rgba(255,255,255,.5);border-radius:10px;background:transparent;color:#fff;cursor:pointer}
+body.pnl-big{overflow:hidden}
+body.pnl-big .view:not([hidden]) .pnlwrap.fit{position:fixed;inset:0;z-index:45;max-height:none;border:0;border-radius:0}
+.pnlwrap.fit table.pnl tbody td.plan{padding-top:0;padding-bottom:0}
+.pnlwrap.fit .plin:placeholder-shown{height:calc(var(--rh) - 3px)!important;min-height:0;padding:0 6px;line-height:calc(var(--rh) - 5px);font-size:11px;vertical-align:middle}
