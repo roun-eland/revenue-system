@@ -5023,7 +5023,7 @@ async function loadStoreDash() {
   const ymSel = `${yy}-${String(mm).padStart(2, '0')}`;
   const rows = [...stores.entries()].filter(([code]) => !sdashClosed(code, ymSel)).map(([code, s]) => {
     const cumAmt = sumIn(s.wAmt), cumNet = sumIn(s.wNet); // 기준월 누적
-    return { code, ...s, cumAmt, cumNet, type: storeType(code, s.name), prevPct: pctOf(s.prevAmt, s.prevNet), lyPct: pctOf(s.lyAmt, s.lyNet),
+    return { code, ...s, cumAmt, cumNet, group: storeGroup(code), prevPct: pctOf(s.prevAmt, s.prevNet), lyPct: pctOf(s.lyAmt, s.lyNet),
       cumPct: cumNet ? cumAmt / cumNet * 100 : null,
       wPct: weeks.map((w, i) => (s.wNet[i] && s.wAmt[i]) ? s.wAmt[i] / s.wNet[i] * 100 : null) };
   }).sort((a, b) => (a.code < b.code ? -1 : 1));
@@ -5036,10 +5036,10 @@ async function loadStoreDash() {
   brand.wPct = weeks.map((w, i) => (brand.wNet[i] && brand.wAmt[i]) ? brand.wAmt[i] / brand.wNet[i] * 100 : null);
   const total = (list, a, n) => pctOf(list.reduce((t, r) => t + (r[a] && r[n] ? r[a] : 0), 0), list.reduce((t, r) => t + (r[a] && r[n] ? r[n] : 0), 0));
   brand.prevPct = total(rows, 'prevAmt', 'prevNet'); brand.lyPct = total(rows, 'lyAmt', 'lyNet');
-  // 피어 = 같은 모델(프리미엄 / 일반 / 199-229) 매장 평균 원가율 (사용액 합 ÷ 순매출 합, 자기 매장 포함)
+  // 피어 = 같은 비교 그룹(태블릿 / 일반 / 199) 매장 평균 원가율 (사용액 합 ÷ 순매출 합, 자기 매장 포함)
   const peers = {};
-  ['premium', 'regular', 'value'].forEach(t => {
-    const list = rows.filter(r => r.type === t);
+  ['tablet', 'regular', 'value'].forEach(t => {
+    const list = rows.filter(r => r.group === t);
     peers[t] = {
       prevPct: total(list, 'prevAmt', 'prevNet'), lyPct: total(list, 'lyAmt', 'lyNet'), cumPct: total(list, 'cumAmt', 'cumNet'),
       wPct: weeks.map((w, i) => pctOf(list.reduce((s, r) => s + (r.wAmt[i] && r.wNet[i] ? r.wAmt[i] : 0), 0), list.reduce((s, r) => s + (r.wAmt[i] && r.wNet[i] ? r.wNet[i] : 0), 0))),
@@ -5078,16 +5078,16 @@ async function loadStoreDash() {
       `<td style="text-align:center">${cpg != null ? cpg.toFixed(1) : '—'}</td>` + porkTd;
   };
   let H = `<colgroup><col style="width:120px"><col style="width:70px">${weeks.map(() => '<col style="width:64px">').join('')}<col style="width:70px"><col style="width:66px"><col style="width:112px"><col style="width:86px"><col style="width:86px"><col style="width:76px"><col style="width:80px"></colgroup>`;
-  H += `<thead><tr><th>매장명</th><th>${pm}월 누적</th>${weeks.map((w, i) => `<th title="${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}">${mm}월<br>${i + 1}주차</th>`).join('')}<th>${mm}월 누적</th><th title="${yy - 1}년 ${mm}월 전체">전년<br>원가율</th><th title="${mm}월 누적 원가율 − 같은 모델(프리미엄/일반/199-229) 매장 평균 원가율">피어대비</th><th>인당소비량<br>g</th><th>축산 인당<br>g</th><th>축산<br>g당원가</th><th>돼지고기<br>비중</th></tr></thead><tbody>`;
+  H += `<thead><tr><th>매장명</th><th>${pm}월 누적</th>${weeks.map((w, i) => `<th title="${w.periodStart.slice(5)}~${w.periodEnd.slice(5)}">${mm}월<br>${i + 1}주차</th>`).join('')}<th>${mm}월 누적</th><th title="${yy - 1}년 ${mm}월 전체">전년<br>원가율</th><th title="${mm}월 누적 원가율 − 같은 그룹(태블릿/일반/199) 매장 평균 원가율">피어대비</th><th>인당소비량<br>g</th><th>축산 인당<br>g</th><th>축산<br>g당원가</th><th>돼지고기<br>비중</th></tr></thead><tbody>`;
   const cumTd = (pct, base) => `<td style="text-align:center;font-weight:700;background:${pct == null ? '' : (base != null && pct - base <= 0) ? G : (base != null && pct - base >= 5) ? R : Y}">${pct != null ? pct.toFixed(1) + '%' : '—'}</td>`;
   const lyTd = pct => `<td style="text-align:center;color:var(--muted)">${pct != null ? pct.toFixed(1) + '%' : '—'}</td>`;
   H += `<tr style="font-weight:700;background:rgba(0,0,0,.03)"><td>브랜드 평균</td>` + pctTd(brand.prevPct, null) +
     brand.wPct.map(p => pctTd(p, null)).join('') + pctTd(brand.cumPct, null) + lyTd(brand.lyPct) +
     `<td style="text-align:center;color:var(--muted)">—</td>` + metric(brand, true) + '</tr>';
-  const diffOf = r => (r.cumPct != null && peers[r.type].cumPct != null) ? r.cumPct - peers[r.type].cumPct : null;
+  const diffOf = r => (r.cumPct != null && peers[r.group].cumPct != null) ? r.cumPct - peers[r.group].cumPct : null;
   const maxDiff = Math.max(...rows.map(r => Math.abs(diffOf(r) || 0)), 1);
   rows.forEach(r => {
-    const pe = peers[r.type], diff = diffOf(r), label = PIVOT_TIER_LABEL[r.type];
+    const pe = peers[r.group], diff = diffOf(r), label = PIVOT_TIER_LABEL[r.group];
     const diffBar = diff == null ? '' :
       ` <span style="display:inline-block;height:8px;border-radius:2px;vertical-align:1px;width:${Math.max(3, Math.round(Math.abs(diff) / maxDiff * 36))}px;background:${diff <= 0 ? '#2ea043' : '#d9534f'}"></span>`;
     H += `<tr><td title="${esc(r.code)} · ${label}">${esc(pivotShortName(r.name || r.code))}</td>` + pctTd(r.prevPct, pe.prevPct) +
@@ -5189,7 +5189,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<':
 // 인라인 onclick="fn('…')" 안의 JS 문자열용 — HTML 엔티티는 속성 파싱 때 원문으로 복원되므로
 // 따옴표는 백슬래시로 이스케이프해야 한다 (아포스트로피 포함 메뉴명 대응, PRD §8 BUG-2)
 function jsEsc(s) { return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-function pivotShortName(n) { return (n || '').replace('로운샤브 프리미엄 ', '[프] ').replace('로운 ', ''); }
+function pivotShortName(n) { return (n || '').replace('로운샤브 프리미엄 ', '').replace('로운 ', ''); }
 // ③전매장처럼 매장이 다닥다닥 나열될 때, 등급(프리미엄/일반/199-229) 라벨을 열 위에 따로 붙여주므로
 // 매장명 자체에서는 브랜드/체인 접두어를 다 떼고 "OO점"만 남긴다.
 const PIVOT_CHAIN_PREFIXES = ['로운샤브 프리미엄 ', '로운 ', 'NC ', '뉴코아 ', '이마트 ', '롯데몰 ', '롯데백화점 ', '스타필드마켓 '];
@@ -5198,8 +5198,20 @@ function pivotVeryShortName(n) {
   PIVOT_CHAIN_PREFIXES.forEach(p => { s = s.replace(p, ''); });
   return s;
 }
-const PIVOT_TIER_LABEL = { premium: '프리미엄', regular: '일반', value: '199-229' };
-const PIVOT_TIER_RANK = { premium: 0, regular: 1, value: 2 };
+// 화면의 비교 그룹(2026-12-29): 태블릿 / 일반 / 199. 메뉴 운영 기준인 storeType()과는 별개다 —
+// 의정부·해운대는 여기서는 '일반'이지만 메뉴 구성·설계값은 계속 프리미엄 기준을 쓴다(생맥주·초코퐁듀 등).
+const TABLET_STORE_CODES = new Set([
+  'RU042', // 동탄
+  'RU045', // 광명
+  'RU046', // 동부산
+  'RU047', // 수지
+]);
+function storeGroup(storeCode) {
+  if (VALUE_STORE_CODES.has(storeCode)) return 'value';
+  return TABLET_STORE_CODES.has(storeCode) ? 'tablet' : 'regular';
+}
+const PIVOT_TIER_LABEL = { tablet: '태블릿', regular: '일반', value: '199' };
+const PIVOT_TIER_RANK = { tablet: 0, regular: 1, value: 2 };
 function pivotDateRangeFromControls() {
   const unit = $('#pivotUnitSelect').value;
   if (unit === 's') {
@@ -5620,9 +5632,7 @@ function renderPivotCompare() {
 
   const mode = $('#pivotModeSelect').value;
   const allCodes = data.stores.map(s => s.code);
-  const premiumCodes = data.stores.filter(s => s.type === 'premium').map(s => s.code);
-  const regularCodes = data.stores.filter(s => s.type === 'regular').map(s => s.code);
-  const valueCodes = data.stores.filter(s => s.type === 'value').map(s => s.code);
+  const groupCodes = g => data.stores.filter(s => storeGroup(s.code) === g).map(s => s.code);
 
   let columns;
   if (pivotTab === 'A') {
@@ -5630,29 +5640,28 @@ function renderPivotCompare() {
     const selStore = data.stores.find(s => s.code === selCode);
     columns = [
       { key: 'brand', label: '브랜드', codes: allCodes, brand: true },
-      { key: 'premium', label: '프리미엄', codes: premiumCodes },
-      { key: 'regular', label: '일반', codes: regularCodes },
-      { key: 'value', label: '199-229', codes: valueCodes },
+      { key: 'tablet', label: '태블릿', codes: groupCodes('tablet') },
+      { key: 'regular', label: '일반', codes: groupCodes('regular') },
+      { key: 'value', label: '199', codes: groupCodes('value') },
     ];
     if (selStore) columns.push({ key: 'store', label: pivotShortName(selStore.name), codes: [selCode] });
   } else {
     if (!pivotStoreOrder) {
-      const saved = JSON.parse(localStorage.getItem('pivotStoreOrder') || 'null');
+      const saved = JSON.parse(localStorage.getItem('pivotStoreOrderByGroup') || 'null');
       // 저장된(드래그로 직접 조정한) 순서가 없으면, 손님수 순서 그대로는 등급이 뒤섞여 보이므로
       // 기본값은 등급(프리미엄→일반→199-229)으로 먼저 묶고 그 안에서 손님수 순으로 정렬한다.
       pivotStoreOrder = saved
         ? saved.filter(c => allCodes.includes(c))
-        : [...data.stores].sort((a, b) => (PIVOT_TIER_RANK[a.type] ?? 3) - (PIVOT_TIER_RANK[b.type] ?? 3) || b.guests - a.guests).map(s => s.code);
+        : [...data.stores].sort((a, b) => PIVOT_TIER_RANK[storeGroup(a.code)] - PIVOT_TIER_RANK[storeGroup(b.code)] || b.guests - a.guests).map(s => s.code);
     }
     // 저장된 순서에 없는 매장(신규 오픈점 등)은 맨 끝이 아니라, 자기 등급 블록 안(다음 등급이 시작되기
     // 전)에 끼워 넣는다 — 안 그러면 과거에 드래그로 순서를 저장해둔 사용자 화면에서 신규점이 등급과
     // 무관하게 표 맨 끝(보통 199-229 뒤)에 붙어버린다(2026-10-06, 동부산 프리미엄 편입 때 발견).
     data.stores.forEach(s => {
       if (pivotStoreOrder.includes(s.code)) return;
-      const rank = PIVOT_TIER_RANK[s.type] ?? 3;
+      const rank = PIVOT_TIER_RANK[storeGroup(s.code)];
       const insertAt = pivotStoreOrder.findIndex(c => {
-        const t = data.stores.find(x => x.code === c)?.type;
-        return (PIVOT_TIER_RANK[t] ?? 3) > rank;
+        return PIVOT_TIER_RANK[storeGroup(c)] > rank;
       });
       if (insertAt === -1) pivotStoreOrder.push(s.code); else pivotStoreOrder.splice(insertAt, 0, s.code);
     });
@@ -5660,7 +5669,7 @@ function renderPivotCompare() {
     columns = [{ key: 'brand', label: '브랜드', codes: allCodes, brand: true }]
       .concat(pivotStoreOrder.map((c, i) => {
         const s = data.stores.find(x => x.code === c);
-        return { key: c, label: pivotVeryShortName(s.name), codes: [c], ord: i, tier: s.type };
+        return { key: c, label: pivotVeryShortName(s.name), codes: [c], ord: i, tier: storeGroup(c) };
       }));
   }
   columns.forEach(c => {
@@ -5705,7 +5714,7 @@ function renderPivotCompare() {
     columns.map(() => `<col style="width:${colWidth}px">`).join('') + '</colgroup>';
   H += '<thead>';
   // ③전매장은 매장이 다닥다닥 나열되어 있어 등급을 매번 눈으로 구분하기 어려우므로, 연속된
-  // 같은 등급 매장을 colspan으로 묶어 "프리미엄/일반/199-229" 그룹 라벨을 한 줄 더 얹는다.
+  // 같은 등급 매장을 colspan으로 묶어 "태블릿/일반/199" 그룹 라벨을 한 줄 더 얹는다.
   if (pivotTab === 'B') {
     H += '<tr class="pivot-tier-row"><th></th><th class="pivot-target-col"></th>';
     let i = 0;
@@ -5924,12 +5933,12 @@ function pivotDropStore(ev, i) {
   const moved = pivotStoreOrder.splice(pivotDragIdx, 1)[0];
   pivotStoreOrder.splice(i, 0, moved);
   pivotDragIdx = null;
-  localStorage.setItem('pivotStoreOrder', JSON.stringify(pivotStoreOrder));
+  localStorage.setItem('pivotStoreOrderByGroup', JSON.stringify(pivotStoreOrder));
   renderPivotCompare();
 }
 $('#pivotResetOrderBtn').addEventListener('click', () => {
   pivotStoreOrder = null;
-  localStorage.removeItem('pivotStoreOrder');
+  localStorage.removeItem('pivotStoreOrderByGroup');
   renderPivotCompare();
 });
 
