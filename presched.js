@@ -343,7 +343,8 @@ function psCss() {
 .ps-t th{background:var(--surface-1,#f6f6f6);padding:6px 6px;text-align:right;font-weight:600;color:#555;border-bottom:1px solid var(--line);white-space:normal;vertical-align:bottom}.ps-t td{padding:7px 6px;text-align:right;border-bottom:1px solid #eee;word-break:keep-all}
 .ps-t th.l,.ps-t td.l{text-align:left}.ps-t tr.rowlink{cursor:pointer}.ps-pos{color:#b32d2d;font-weight:700}.ps-neg{color:#2d7a0b;font-weight:700}
 .ps-t input.ps-in{height:28px;width:92px;text-align:right;font-size:13px;font-weight:500;padding:0 6px}.ps-note{font-size:12px;color:#666;line-height:1.7}.ps-warn{background:#fff8d6;border:1px solid #e8d675;padding:8px 12px;border-radius:4px;font-size:12px;margin:0 0 12px}
-.ps-appr{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;white-space:nowrap}.ps-name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.ps-appr{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;white-space:nowrap}.ps-t.ps-sum th,.ps-t.ps-sum td{padding-left:4px;padding-right:4px}
+.ps-name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
 .ps-t tr.st-bad{background:#fef5f4}.ps-t tr.st-check{background:#f8f5fd}.ps-t tr.st-warn{background:#fef9f1}.ps-t tr.st-good{background:#f6fbf2}.ps-t tbody tr.rowlink:hover{filter:brightness(.98)}
 .ps-abtn{height:26px;padding:0 12px;border:1px solid var(--line);background:#fff;border-radius:4px;font-size:12px;cursor:pointer}.ps-abtn.go{background:#2d7a0b;border-color:#2d7a0b;color:#fff;font-weight:700}
 .ps-reason{width:100%;box-sizing:border-box;resize:vertical;border:1px solid var(--line);border-radius:4px;padding:5px 8px;font:inherit;font-size:13px;line-height:1.5;color:#333;background:#fff}.ps-why{font-size:13px;color:#555}
@@ -470,7 +471,7 @@ function psRenderSum() {
       <span style="color:#888;font-size:12px">전체 예상 주 매출 ${(bSales / 1e8).toFixed(2)}억 · 미등록 ${cnt('none')}곳 · 대기 ${cnt('wait')}곳</span></div>${bar || '<p class="dnote">업로드된 스케줄이 없습니다.</p>'}</div>
     <div class="plan-actions"><select id="psFSt" class="btn" style="height:30px"><option value="all">전체 상태</option>${Object.entries(PS_ST).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
       <input id="psFQ" placeholder="매장 검색" style="height:30px;width:140px" value="${psFilter.q}"></div>
-    <div class="tblwrap"><table class="ps-t" style="min-width:1350px"><colgroup><col style="width:18%"><col style="width:7%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:6%"><col style="width:6%"><col style="width:20%"></colgroup>
+    <div class="tblwrap"><table class="ps-t ps-sum" style="min-width:1050px"><colgroup><col style="width:19%"><col style="width:6.5%"><col style="width:7%"><col style="width:6.5%"><col style="width:6%"><col style="width:5.5%"><col style="width:5%"><col style="width:5%"><col style="width:5%"><col style="width:5%"><col style="width:29.5%"></colgroup>
     <thead><tr><th class="l">매장</th><th>상태</th><th>업로드</th><th>예상 매출</th><th>기준시간</th><th>계획시간</th><th title="계획 − 1차 목표">전체 Gap</th><th title="표준스케줄 V1의 주방 목표 대비">주방 Gap</th><th title="표준스케줄 V1의 홀 목표 대비">홀 Gap</th><th title="바로 앞 주의 실제 근무시간(정직원+메이트)">전주 사용</th><th class="l">원인 요약</th></tr></thead><tbody>${trs || '<tr><td class="l" colspan="11" style="color:#888">조건에 맞는 매장이 없습니다.</td></tr>'}</tbody></table></div>
     <p class="dnote">기준시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준). 홀·주방 Gap의 기준은 표준스케줄 V1의 홀·주방 비중입니다. 예상 매출은 확정 예측(없으면 최근 4주 같은 요일 중앙값)을 쓰며, 매장이 고친 값은 "수정됨"으로 표시합니다.</p>`;
   $('psFSt').value = psFilter.st;
