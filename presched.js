@@ -341,10 +341,11 @@ function psCss() {
 .ps-mk{position:absolute;top:-6px;width:3px;height:28px;background:#131518}.ps-tick{position:absolute;top:22px;font-size:11px;color:#555;transform:translateX(-50%);white-space:nowrap}
 .ps-badge{display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;font-weight:700}.ps-t{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
 .ps-t th{background:var(--surface-1,#f6f6f6);padding:6px 6px;text-align:right;font-weight:600;color:#555;border-bottom:1px solid var(--line);white-space:normal;vertical-align:bottom}.ps-t td{padding:7px 6px;text-align:right;border-bottom:1px solid #eee;word-break:keep-all}
-.ps-t th.l,.ps-t td.l{text-align:left}.ps-t tr.rowlink{cursor:pointer}.ps-t tr.rowlink:hover{background:#f7f9f4}.ps-pos{color:#b32d2d;font-weight:700}.ps-neg{color:#2d7a0b;font-weight:700}
+.ps-t th.l,.ps-t td.l{text-align:left}.ps-t tr.rowlink{cursor:pointer}.ps-pos{color:#b32d2d;font-weight:700}.ps-neg{color:#2d7a0b;font-weight:700}
 .ps-t input.ps-in{height:28px;width:92px;text-align:right;font-size:13px;font-weight:500;padding:0 6px}.ps-note{font-size:12px;color:#666;line-height:1.7}.ps-warn{background:#fff8d6;border:1px solid #e8d675;padding:8px 12px;border-radius:4px;font-size:12px;margin:0 0 12px}
-.ps-appr{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;white-space:nowrap}.ps-apprbox{margin-top:5px;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
-.ps-abtn{height:26px;padding:0 12px;border:1px solid var(--line);background:#fff;border-radius:4px;font-size:12px;cursor:pointer;margin-left:6px}.ps-apprbox .ps-abtn{margin-left:0}.ps-abtn.go{background:#2d7a0b;border-color:#2d7a0b;color:#fff;font-weight:700}
+.ps-appr{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;white-space:nowrap}.ps-name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.ps-t tr.st-bad{background:#fef5f4}.ps-t tr.st-check{background:#f8f5fd}.ps-t tr.st-warn{background:#fef9f1}.ps-t tr.st-good{background:#f6fbf2}.ps-t tbody tr.rowlink:hover{filter:brightness(.98)}
+.ps-abtn{height:26px;padding:0 12px;border:1px solid var(--line);background:#fff;border-radius:4px;font-size:12px;cursor:pointer}.ps-abtn.go{background:#2d7a0b;border-color:#2d7a0b;color:#fff;font-weight:700}
 .ps-reason{width:100%;box-sizing:border-box;resize:vertical;border:1px solid var(--line);border-radius:4px;padding:5px 8px;font:inherit;font-size:13px;line-height:1.5;color:#333;background:#fff}.ps-why{font-size:13px;color:#555}
 @media(max-width:840px){.ps-cards{grid-template-columns:1fr 1fr}}
 .pd-ach{font-size:44px!important;vertical-align:-4px}.pd-board{margin:0 0 14px}.pd-line{display:grid;grid-template-columns:110px 300px minmax(0,1fr);gap:12px;align-items:center;border-left:5px solid;border-radius:8px;padding:10px 14px;margin-bottom:8px}
@@ -420,7 +421,7 @@ function psApprHtml(r) {
   return wk.approved_at ? chip('승인 완료', '#2d7a0b', '#e6f5d6') + btn(false, '취소') : chip('승인 대기', '#555', '#eee') + btn(true, '승인');
 }
 const psReasonHtml = (r, rows) => (PS_S.data.weeks[r.code] && r.st !== 'none'
-  ? `<textarea class="ps-reason" data-reason="${r.code}" rows="${rows}" maxlength="1000" placeholder="초과·부족 원인을 적어주세요 (예: 핫: 신입 메이트 교육 중)">${psEsc(PS_S.data.weeks[r.code].reason)}</textarea>` : '');
+  ? `<textarea class="ps-reason" data-reason="${r.code}" rows="${rows}" maxlength="1000">${psEsc(PS_S.data.weeks[r.code].reason)}</textarea>` : '');
 function psBindAppr(rerender) {
   document.querySelectorAll('#psBody .ps-abtn, #psBody .ps-reason').forEach(el => el.onclick = e => e.stopPropagation());
   document.querySelectorAll('#psBody [data-appr]').forEach(b => b.onclick = async e => { e.stopPropagation(); b.disabled = true; await psSetAppr(b.dataset.appr, !!b.dataset.on); rerender(); });
@@ -456,12 +457,12 @@ function psRenderSum() {
       <span class="ps-tick" style="left:${pos(bT2)}%">2차목표 ${won(bT2)}</span><span class="ps-tick" style="left:${pos(bT1)}%">1차목표 ${won(bT1)}</span><span class="ps-tick" style="left:${pos(bT1 * 1.10)}%;top:-20px">+10% ${won(bT1 * 1.10)}</span><span class="ps-tick" style="left:${pos(bT1 * 1.15)}%">확인필요선 +15%</span></div>` : '';
   const vis = rows.filter(r => (psFilter.st === 'all' || r.st === psFilter.st) && (!psFilter.q || r.name.includes(psFilter.q))).sort((a, b) => PS_ST[a.st].ord - PS_ST[b.st].ord || b.salesWeek - a.salesWeek);
   const gapCell = v => v == null ? '<span style="color:#bbb">-</span>' : `<span class="${v > 0.5 ? 'ps-pos' : v < -0.5 ? 'ps-neg' : ''}">${psH(v)}</span>`;
-  const trs = vis.map(r => `<tr class="rowlink" data-code="${r.code}"><td class="l"><b>${r.name}</b></td><td><span class="ps-badge" style="background:${PS_ST[r.st].bg};color:${PS_ST[r.st].c}">${PS_ST[r.st].label}</span><div class="ps-apprbox">${psApprHtml(r)}</div></td>
+  const trs = vis.map(r => `<tr class="rowlink st-${r.st}" data-code="${r.code}"><td class="l"><div class="ps-name"><b>${r.name}</b>${psApprHtml(r)}</div></td><td><span class="ps-badge" style="background:${PS_ST[r.st].bg};color:${PS_ST[r.st].c}">${PS_ST[r.st].label}</span></td>
     <td>${r.hasFoh ? '홀 ✓' : '<span style="color:#bbb">홀 -</span>'} ${r.hasBoh ? '주방 ✓' : '<span style="color:#bbb">주방 -</span>'}</td>
     <td>${r.salesWeek ? (r.salesWeek / 1e6).toFixed(1) + '백만' : '-'}${r.exp.some(e => e.src === 'edit') ? ' <span style="font-size:10px;color:#b35a10">수정됨</span>' : ''}</td>
     <td>${r.t1 ? `<span style="color:#888;font-size:11px">2차 ${won(r.t2)}</span><br><b>1차 ${won(r.t1)}h</b>` : '-'}</td><td><b>${r.plan ? won(r.plan) + 'h' : '-'}</b></td>
     <td>${gapCell(r.gAll)}${r.gap != null ? `<br><span style="font-size:11px;color:#888">${psPct(r.gap)}</span>` : ''}</td><td>${gapCell(r.gB)}</td><td>${gapCell(r.gF)}</td>
-    <td>${r.prev ? won(r.prev) + 'h' : '-'}</td><td class="l ps-why">${r.st === 'none' || r.st === 'wait' || r.st === 'check' ? `<div>${r.why}</div>` : ''}${psReasonHtml(r, 2)}</td></tr>`).join('');
+    <td>${r.prev ? won(r.prev) + 'h' : '-'}</td><td class="l ps-why">${psReasonHtml(r, 2)}</td></tr>`).join('');
   $('psBody').innerHTML = `<p class="view-sub" style="margin-top:0">${psFmtD(ws)} ~ ${psFmtD(lcAddDay(ws, 6))} 주차 스케줄의 진단 결과를 매장별로 모아 봅니다. 행을 누르면 그 매장의 업로드·진단 화면으로 이동합니다.</p>
     <div class="ps-cards">${['bad', 'check', 'warn', 'good'].map(card).join('')}</div>
     <div class="card" style="margin:0 0 14px"><div style="display:flex;flex-wrap:wrap;gap:18px;align-items:baseline"><b>브랜드 합계 (업로드 완료 ${done.length}개점)</b>
@@ -469,7 +470,7 @@ function psRenderSum() {
       <span style="color:#888;font-size:12px">전체 예상 주 매출 ${(bSales / 1e8).toFixed(2)}억 · 미등록 ${cnt('none')}곳 · 대기 ${cnt('wait')}곳</span></div>${bar || '<p class="dnote">업로드된 스케줄이 없습니다.</p>'}</div>
     <div class="plan-actions"><select id="psFSt" class="btn" style="height:30px"><option value="all">전체 상태</option>${Object.entries(PS_ST).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
       <input id="psFQ" placeholder="매장 검색" style="height:30px;width:140px" value="${psFilter.q}"></div>
-    <div class="tblwrap"><table class="ps-t" style="min-width:1150px"><colgroup><col style="width:13%"><col style="width:9%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:6%"><col style="width:6%"><col style="width:23%"></colgroup>
+    <div class="tblwrap"><table class="ps-t" style="min-width:1350px"><colgroup><col style="width:18%"><col style="width:7%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:6%"><col style="width:6%"><col style="width:20%"></colgroup>
     <thead><tr><th class="l">매장</th><th>상태</th><th>업로드</th><th>예상 매출</th><th>기준시간</th><th>계획시간</th><th title="계획 − 1차 목표">전체 Gap</th><th title="표준스케줄 V1의 주방 목표 대비">주방 Gap</th><th title="표준스케줄 V1의 홀 목표 대비">홀 Gap</th><th title="바로 앞 주의 실제 근무시간(정직원+메이트)">전주 사용</th><th class="l">원인 요약</th></tr></thead><tbody>${trs || '<tr><td class="l" colspan="11" style="color:#888">조건에 맞는 매장이 없습니다.</td></tr>'}</tbody></table></div>
     <p class="dnote">기준시간 = 주 예상 매출 ÷ 목표 생산성(일평균 매출 기준). 홀·주방 Gap의 기준은 표준스케줄 V1의 홀·주방 비중입니다. 예상 매출은 확정 예측(없으면 최근 4주 같은 요일 중앙값)을 쓰며, 매장이 고친 값은 "수정됨"으로 표시합니다.</p>`;
   $('psFSt').value = psFilter.st;
