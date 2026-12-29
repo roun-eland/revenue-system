@@ -6132,8 +6132,8 @@ async function loadPivotCompareView() {
   if (!data.error && pivotTab === 'A') {
     const sel = $('#pivotStoreSelect');
     const prev = sel.value;
-    sel.innerHTML = data.stores.map(s => `<option value="${s.code}">${esc(pivotShortName(s.name))}</option>`).join('');
-    sel.value = data.stores.some(s => s.code === prev) ? prev : (data.stores[0]?.code || '');
+    sel.innerHTML = [...data.stores].sort((a, b) => a.code.localeCompare(b.code)).map(s => `<option value="${s.code}">${esc(pivotShortName(s.name))}</option>`).join('');
+    sel.value = data.stores.some(s => s.code === prev) ? prev : (sel.options[0]?.value || '');
   }
   renderPivotCompare();
 }
@@ -6463,7 +6463,7 @@ async function ensurePivotTsStoreOptions() {
   const map = new Map();
   (data || []).forEach(r => { if (r.store_code && !map.has(r.store_code)) map.set(r.store_code, r.store_name || r.store_code); });
   const sel = $('#pivotTsTargetSelect');
-  [...map.entries()].forEach(([code, name]) => {
+  [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([code, name]) => {
     const opt = document.createElement('option');
     opt.value = code; opt.textContent = pivotShortName(name);
     sel.appendChild(opt);
