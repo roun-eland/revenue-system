@@ -50,6 +50,7 @@ async function init() {
   $('plPick').onchange = () => { S.pick = $('plPick').value; renderAll(); };
   $('brTarget').onchange = () => { S.target = $('brTarget').value; renderAll(); };
   $('plMonth').onchange = () => loadMonth($('plMonth').value);
+  $('acXlsx').onclick = actExcel;
   $('acScope').onchange = () => { S.acScope = $('acScope').value; renderAll(); if (S.tab === 'actual') showTab('actual'); };
   $('upFile').onchange = () => glChoose($('upFile').files[0]);
   $('upSave').onclick = glSave;

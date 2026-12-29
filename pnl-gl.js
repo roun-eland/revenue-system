@@ -156,6 +156,40 @@ function actScrollEnd() {
   w.scrollLeft = w.scrollWidth; S.actKey = key;
 }
 
+// 엑셀 내려받기: 지금 고른 보기 대상·연도·계정 보기를 그대로. 접어 둔 계정은 펼쳐서 담는다.
+function actExcel() {
+  const wrap = $('actualTable'), folded = S.folded, left = wrap.scrollLeft;
+  if (!wrap.querySelector('table')) { setMsg('내려받을 표가 없습니다.', true); return; }
+  S.folded = new Set();
+  renderActual(S.C);
+  const table = wrap.querySelector('table');
+  const num = t => { const s = t.trim(); if (!s || s === '-') return null; const neg = /^\(.*\)$/.test(s); const v = Number(s.replace(/[(),%]/g, '')); return isFinite(v) ? (neg ? -v : v) : s; };
+  const [top, ...heads] = [...table.querySelectorAll('thead tr:first-child th')].map(th => th.textContent.trim());
+  const aoa = [['계정 · ' + top], []];
+  heads.forEach((h, i) => { aoa[0].push(h, ''); aoa[1].push('액', '율'); });
+  aoa[1].unshift('');
+  for (const tr of table.querySelectorAll('tbody tr')) {
+    const [first, ...tds] = tr.cells;
+    const car = first.querySelector('.car'), pad = parseInt(first.style.paddingLeft, 10) || 6;
+    const name = first.textContent.slice(car ? car.textContent.length : 0).trim();
+    aoa.push([' '.repeat(Math.max(0, Math.round((pad - 6) / 14) * 2)) + name,
+      ...tds.map((td, i) => { const v = num(td.textContent); return i % 2 && typeof v === 'number' ? v / 100 : v; })]);
+  }
+  S.folded = folded;
+  renderActual(S.C);
+  wrap.scrollLeft = left;
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }, ...heads.map((h, i) => ({ s: { r: 0, c: 1 + i * 2 }, e: { r: 0, c: 2 + i * 2 } }))];
+  ws['!cols'] = [{ wch: 36 }, ...heads.flatMap(() => [{ wch: 16 }, { wch: 8 }])];
+  for (let r = 2; r < aoa.length; r++) for (let c = 1; c < aoa[r].length; c++) {
+    const cell = ws[XLSX.utils.encode_cell({ r, c })];
+    if (cell && cell.t === 'n') cell.z = c % 2 ? '#,##0;(#,##0)' : '0.0%';
+  }
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '매장아미스');
+  const yr = acYear(), mode = { l1: '대분류', main: '주요계정', all: '전체계정' }[S.mode] || S.mode;
+  XLSX.writeFile(wb, `로운_매장아미스_${acLabel()}_${yr === 'all' ? '전체연도' : yr + '년'}_${mode}.xlsx`.replace(/[\\/:*?"<>|]/g, ''));
+}
+
 function renderActual(C) {
   const kind = acKind();
   const wrap = $('actualTable'), note = $('actualNote');
