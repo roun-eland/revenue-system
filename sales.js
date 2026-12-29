@@ -80,6 +80,13 @@ async function loadEvents() {
 }
 function getRun(ym) { return RUNS.find(r => r.ym === ym && r.kind === '확정') || null; } // 정렬상 최신 버전이 먼저
 
+// 월초 기준 발행본: 해당 월에 발행한 것 중 가장 이른 버전. 없으면 월 시작 전 마지막 발행본 (발행일은 한국시간 기준)
+function openingRunOf(runs, ym) {
+  const list = runs.filter(r => r.ym === ym && r.kind === '확정').sort((a, b) => a.version - b.version);
+  const kym = r => new Date(Date.parse(r.published_at) + 9 * 3600e3).toISOString().slice(0, 7);
+  return list.find(r => kym(r) === ym) || list.filter(r => kym(r) < ym).pop() || list[0] || null;
+}
+
 // ---------- 분해 모델 sfv1 ----------
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
 const avg = a => a.reduce((t, x) => t + x, 0) / a.length;
@@ -524,18 +531,19 @@ function renderBrand() {
   const st = run.daily.stores, dates = monthDates(ym);
   const asOf = lastActualDate(ym);
   const prevYearYm = shiftYm(ym, -12);
-  const tg = targetFactors(run, ym);
+  const open = openingRunOf(RUNS, ym); // 월초 예상·목표·오차율의 기준. 남은 날 예측(현재 예상)은 최신 발행본 run
+  const st0 = Object.fromEntries(Object.keys(st).map(c => [c, open.daily.stores[c] || st[c]]));
+  const tg = targetFactors(open, ym);
 
   const rows = Object.entries(st).map(([code, f]) => {
     const m = SALES[code] || new Map();
     let act = 0, fcToAsOf = 0, landing = 0, py = 0;
     for (const d of dates) {
-      const fv = f.daily[d] || 0;
-      if (asOf && d <= asOf) { act += m.get(d) || 0; fcToAsOf += fv; landing += m.get(d) || 0; }
-      else landing += fv;
+      if (asOf && d <= asOf) { act += m.get(d) || 0; fcToAsOf += st0[code].daily[d] || 0; landing += m.get(d) || 0; }
+      else landing += f.daily[d] || 0;
     }
     for (const d of monthDates(prevYearYm)) py += (m.get(d) || 0);
-    return { code, name: f.name, fc: f.total, target: tg ? f.total * tg.factors[code] : 0, act, fcToAsOf, landing, py, src: f.src, sr: f.sr, trend: f.trend };
+    return { code, name: f.name, fc: st0[code].total, target: tg ? st0[code].total * tg.factors[code] : 0, act, fcToAsOf, landing, py, src: f.src, sr: f.sr, trend: f.trend };
   }).sort((a, b) => (a.code < b.code ? -1 : 1)); // 매장코드 순
 
   const sum = k => rows.reduce((t, r) => t + r[k], 0);
@@ -543,7 +551,7 @@ function renderBrand() {
   const paceT = fcAsT ? actT / fcAsT * 100 : null;
   const yoyT = pyT ? (landT / pyT - 1) * 100 : null;
 
-  $('brandSub').textContent = `${ymLabel(ym)} 확정 v${run.version} · 모델 ${run.model_version} · 컷오프 ${run.cutoff_date} · 발행 ${String(run.published_at).slice(0, 10)}` +
+  $('brandSub').textContent = `${ymLabel(ym)} 확정 v${run.version} · 모델 ${run.model_version} · 컷오프 ${run.cutoff_date} · 발행 ${String(run.published_at).slice(0, 10)}` + (open.version !== run.version ? ` · 월초 기준 v${open.version} (${String(open.published_at).slice(5, 10).replace('-', '/')} 발행)` : '') +
     (asOf ? ` · 실적 반영 ~${asOf.slice(5).replace('-', '/')}` : ' · 이 달 실적 미적재 (생산성 > 실적 입력에서 일별매출 업로드 시 자동 반영)');
 
   const note = brandMethodNote(run, ym, rows);
@@ -552,7 +560,7 @@ function renderBrand() {
   const vsT = fcT ? (landT / fcT - 1) * 100 : 0;
   const shown = rows.filter(r => !salesHidden(r.code, ym));
   $('brandKpis').innerHTML = `
-    <div><div class="k">월초 예상 매출</div><div class="v">${eok1(fcT)}</div><div class="s">${shown.length}개 매장 · 확정 v${run.version}</div></div>
+    <div><div class="k">월초 예상 매출</div><div class="v">${eok1(fcT)}</div><div class="s">${shown.length}개 매장 · 확정 v${open.version}</div></div>
     <div><div class="k">현재 예상 매출</div><div class="v">${eok1(landT)}</div><div class="s">예측 대비 <b style="color:${signColor(vsT)}">${vsT >= 0 ? '+' : ''}${vsT.toFixed(1)}%</b> · 누적 매출 ${asOf ? eok1(actT) : '—'}</div></div>
     <div><div class="k">동일매장 성장율</div><div class="v" style="color:${ssg ? growColor(ssg.g) : 'inherit'}">${ssg ? (ssg.g >= 0 ? '+' : '') + ssg.g.toFixed(1) + '%' : '—'}</div>
       <div class="s">${ssg ? `전년 ${ssg.from.slice(5).replace('-', '/')}~${ssg.to.slice(5).replace('-', '/')} (요일 맞춤·공휴일 제외) · ${ssg.n}개점` : '실적 업로드 대기'}</div></div>
@@ -598,8 +606,8 @@ function renderBrand() {
   const fcCum = [], actCum = [], tgCum = [];
   let cf = 0, ca = 0, ct = 0;
   for (const d of dates) {
-    cf += Object.values(st).reduce((t, f) => t + (f.daily[d] || 0), 0); fcCum.push(cf / 1e8);
-    if (tg) { ct += Object.entries(st).reduce((t, [c, f]) => t + (f.daily[d] || 0) * tg.factors[c], 0); tgCum.push(ct / 1e8); }
+    cf += Object.values(st0).reduce((t, f) => t + (f.daily[d] || 0), 0); fcCum.push(cf / 1e8);
+    if (tg) { ct += Object.entries(st0).reduce((t, [c, f]) => t + (f.daily[d] || 0) * tg.factors[c], 0); tgCum.push(ct / 1e8); }
     if (asOf && d <= asOf) { ca += Object.keys(st).reduce((t, c) => t + ((SALES[c] || new Map()).get(d) || 0), 0); actCum.push(ca / 1e8); }
     else actCum.push(null);
   }

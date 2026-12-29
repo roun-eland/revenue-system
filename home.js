@@ -106,13 +106,21 @@ const SF_PAST_HOLIDAYS = new Set(['2025-08-15', '2025-10-03', '2025-10-05', '202
   '2026-03-01', '2026-03-02', '2026-05-05', '2026-05-24', '2026-05-25', '2026-06-06', '2026-08-15', '2026-08-17']);
 const isHolCmp = d => OT_HOLIDAYS.has(d) || SF_PAST_HOLIDAYS.has(d);
 
+// 월초 기준 발행본: 해당 월에 발행한 것 중 가장 이른 버전. 없으면 월 시작 전 마지막 발행본 (발행일은 한국시간 기준)
+function openingRunOf(runs, ym) {
+  const list = runs.filter(r => r.ym === ym && r.kind === '확정').sort((a, b) => a.version - b.version);
+  const kym = r => new Date(Date.parse(r.published_at) + 9 * 3600e3).toISOString().slice(0, 7);
+  return list.find(r => kym(r) === ym) || list.filter(r => kym(r) < ym).pop() || list[0] || null;
+}
+
 async function fillSales() {
-  const { data: runs, error } = await sb.from('sf_forecast_runs').select('ym,version,kind,daily').eq('kind', '확정').order('ym', { ascending: false }).order('version', { ascending: false });
+  const { data: runs, error } = await sb.from('sf_forecast_runs').select('ym,version,kind,published_at,daily').eq('kind', '확정').order('ym', { ascending: false }).order('version', { ascending: false });
   if (error) throw error;
   if (!runs || !runs.length) { setCard('sales', noData('../sales/', '매출', '현재월', '발행된 확정 예측이 없습니다.')); return; }
   if (typeof otApplyClosures === 'function') otApplyClosures(runs); // 폐점 매장은 폐점 이후 예측 0 (ot-seed.js)
   const run = runs.find(r => r.ym === CUR_YM) || runs[0];
   const ym = run.ym, dates = monthDates(ym);
+  const open = openingRunOf(runs, ym);
   const py0 = addD(ym + '-01', -364);
   const [cur, prev] = await Promise.all([
     fetchRows(() => sb.from('ot_sales_daily').select('store_code,sales_date,total').gte('sales_date', ym + '-01').lt('sales_date', endExclusive(ym)).order('sales_date').order('store_code')),
@@ -125,7 +133,7 @@ async function fillSales() {
   let fcT = 0, landT = 0;
   for (const [code, f] of Object.entries(run.daily.stores)) {
     const m = S[code] || new Map();
-    fcT += f.total;
+    fcT += (open.daily.stores[code] || f).total;
     for (const d of dates) landT += (asOf && d <= asOf) ? (m.get(d) || 0) : (f.daily[d] || 0);
   }
   // 동일매장 성장율: 전년 -364일(같은 요일), 양쪽 모두 영업 실적이 있는 날짜쌍만, 어느 한쪽이 공휴일이면 제외
