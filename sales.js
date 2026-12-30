@@ -788,7 +788,8 @@ function exportDailyXlsx() {
   const f = run ? (isBrand ? { src: `${codes.length}개 매장 합계` } : run.daily.stores[code]) : null;
   const m = SALES[code] || new Map();
   const dates = monthDates(ym);
-  const aoa = [['날짜', '요일', '실적', '전년 동일요일(-364일) 실적', '성장율(%)', '예측']];
+  const aoa = [['날짜', '요일', '실적', '전년 동일요일(-364일) 실적', '성장율(%)', '예측(실적 있는 날은 실적)']];
+  const asOf = lastActualDate(ym); // 이 날까지는 예측 줄에 실적을 넣는다
   for (const d of dates) {
     const fv = f ? fDay(d) : null, av = isBrand ? actDay(d) : m.get(d);
     const closed = isBrand ? OT_CLOSED_DATES.has(d) : (isClosed(code, d) || (fv === 0 && f && !av));
@@ -806,7 +807,7 @@ function exportDailyXlsx() {
     } else if (av > 0 && pv > 0) {
       growth = (av / pv - 1) * 100;
     }
-    aoa.push([d, WD[dowIdx(d)], closed ? '휴점' : (av || ''), pv || '', growth !== null ? Number(growth.toFixed(1)) : '', fv != null ? fv : '']);
+    aoa.push([d, WD[dowIdx(d)], closed ? '휴점' : (av || ''), pv || '', growth !== null ? Number(growth.toFixed(1)) : '', asOf && d <= asOf ? (av || 0) : (fv != null ? fv : '')]);
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa[0].map((_, i) => aoa.map(row => row[i]))); // 행·열 바꿈
   ws['!cols'] = [{ wch: 28 }, ...dates.map(() => ({ wch: 12 }))];
