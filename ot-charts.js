@@ -416,6 +416,43 @@ function ocQuestions(dg, peer) {
   return qs;
 }
 
+// ---------- 요일·시간대별 실제 근무 vs 적정스케줄 (2026-12-30) ----------
+// 실제 = 그 달 요일별 평균 인원(출퇴근 기록, 0.5 단위), 기준 = 그 달 일평균 매출로 만든 적정스케줄(presched.js psStdBuild).
+// 파트 기록은 없어 홀 / 주방 / 합계만 비교한다. 기준보다 많으면 빨강, 같거나 적으면 초록. 공휴일은 요일 평균에서 뺀다.
+const OC_WEEK = ['월', '화', '수', '목', '금', '토', '일'];
+function ocHourTable(code, ym) {
+  if (typeof psStdBuild !== 'function') return '';
+  const days = (OC.byStore[code] || []).filter(d => d.ym === ym);
+  const grp = d => { const w = new Date(d.date + 'T00:00:00').getDay(); return OT_HOLIDAYS.has(d.date) || w === 0 || w === 6 ? 2 : w === 5 ? 1 : 0; };
+  const sales = [0, 1, 2].map(k => ocMean(days.filter(d => grp(d) === k).map(d => d.sales)));
+  const head = '<div style="font-size:13px;font-weight:700;margin:0 0 4px;color:#4a4f55">요일·시간대별 실제 근무 인원 — 적정스케줄 대비</div>';
+  if (sales.some(v => !v)) return head + '<p class="dnote">월~목·금·토일 실적이 모두 있어야 비교할 수 있습니다.</p>';
+  const std = psStdBuild(sales).days; // [월~목, 금, 토·일][13시간][홀, 핫, 콜·야채, 육절기, DMO]
+  const half = v => Math.round(v * 2) / 2;
+  const cols = OC_WEEK.map((_, wd) => {
+    const ds = days.filter(d => !OT_HOLIDAYS.has(d.date) && (new Date(d.date + 'T00:00:00').getDay() + 6) % 7 === wd);
+    const split = ds.filter(d => d.foh && d.boh);
+    const avg = (list, key, h) => list.length ? half(ocMean(list.map(d => +hourIdx(d[key], h) || 0))) : null;
+    const k = wd >= 5 ? 2 : wd === 4 ? 1 : 0;
+    return std[k].map((r, i) => [
+      [avg(split, 'foh', 9 + i), r[0]],
+      [avg(split, 'boh', 9 + i), r[1] + r[2] + r[3] + r[4]],
+      [avg(ds, 'byHour', 9 + i), r[0] + r[1] + r[2] + r[3] + r[4]]]);
+  });
+  const td = ([act, base], edge, bold) => {
+    const style = `text-align:center;padding:2px 0;border:1px solid #d9d9d9;${edge ? 'border-right:2px solid #999;' : ''}${bold ? 'font-weight:700;' : ''}`;
+    if (act == null) return `<td style="${style}color:#aaa">-</td>`;
+    return `<td style="${style}background:${act > base ? '#f9c9c9' : '#d9efc8'}" title="실제 ${act} · 기준 ${base}">${act}</td>`;
+  };
+  const th = (t, extra) => `<th ${extra || ''} style="background:#e4dfec;border:1px solid #d9d9d9;padding:3px 0;text-align:center;font-weight:600">${t}</th>`;
+  const line = (label, cells, bold) => `<tr><td style="text-align:center;border:1px solid #d9d9d9;white-space:nowrap;${bold ? 'font-weight:700' : ''}">${label}</td>${cells.map(c => td(c[0], false, bold) + td(c[1], false, bold) + td(c[2], true, bold)).join('')}</tr>`;
+  const total = cols.map(c => [0, 1, 2].map(j => c.some(r => r[j][0] == null) ? [null, 0] : [c.reduce((t, r) => t + r[j][0], 0), c.reduce((t, r) => t + r[j][1], 0)]));
+  return head + `<div style="overflow-x:auto"><table style="width:100%;min-width:900px;border-collapse:collapse;table-layout:fixed;font-size:12px"><colgroup><col style="width:58px">${'<col>'.repeat(21)}</colgroup>
+    <thead><tr>${th('시간', 'rowspan="2"')}${OC_WEEK.map(w => th(w, 'colspan="3"')).join('')}</tr><tr>${OC_WEEK.map(() => th('홀') + th('주방') + th('합계')).join('')}</tr></thead>
+    <tbody>${Array.from({ length: 13 }, (_, i) => line(`${9 + i}시`, cols.map(c => c[i]))).join('')}${line('근무시간', total, true)}</tbody></table></div>
+    <p class="dnote" style="margin:6px 0 0">${+ym.slice(5)}월 요일별 평균 인원(0.5 단위, 휴게 제외, 공휴일 제외). <b style="background:#f9c9c9">빨강</b> = 적정스케줄보다 많음, <b style="background:#d9efc8">초록</b> = 같거나 적음. 칸에 마우스를 올리면 기준 인원이 보입니다. 기준은 이 달 일평균 매출(월~목 ${Math.round(sales[0] / 1e4).toLocaleString('ko-KR')}만, 금 ${Math.round(sales[1] / 1e4).toLocaleString('ko-KR')}만, 토·일 ${Math.round(sales[2] / 1e4).toLocaleString('ko-KR')}만원)로 만든 것이며, 합계에는 홀/주방 구분이 안 된 인원도 포함됩니다. 9시 이전·22시 이후 근무는 빠져 있습니다.</p>`;
+}
+
 // 시간대 그래프의 표(계획) 검정선 — 2026-12-22 사용자 지시로 숨김. true로 바꾸면 선과 음영이 다시 나온다.
 const OC_SHOW_PLAN_LINE = false;
 async function ocRenderFeedback(code, ym) {
@@ -437,6 +474,7 @@ async function ocRenderFeedback(code, ym) {
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px"><span class="dnote" style="margin:0">보기</span>${ocBtn('data-ocview', 'dt', '평일 · 주말', OC.view === 'dt')}${ocBtn('data-ocview', 'part', '홀 · 주방', OC.view === 'part')}${OC.view === 'part' ? `<span class="dnote" style="margin:0 0 0 14px">요일</span>${ocBtn('data-ocdt', 'weekday', '평일', OC.partDt === 'weekday')}${ocBtn('data-ocdt', 'weekend', '주말', OC.partDt === 'weekend')}` : ''}</div>
     <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px"><div style="position:relative;height:260px"><canvas id="ocHrWd"></canvas></div><div style="position:relative;height:260px"><canvas id="ocHrWe"></canvas></div></div>
     <div style="display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;margin-top:10px"><div style="position:relative;height:270px"><canvas id="ocBars"></canvas></div><div id="ocPeer" style="grid-column:span 2;min-height:270px;padding:2px 4px"></div></div>
+    <div style="margin-top:14px">${ocHourTable(code, ym)}</div>
     <div id="ocPartNote"></div>
     <ul style="margin:10px 0 6px;padding-left:20px;font-size:13px;line-height:1.7">${ocSentences(dg, ym, peer).map(s => `<li>${s}</li>`).join('')}</ul>
     ${planner ? `<div style="background:#f3fbe7;border-left:4px solid #82dc28;padding:8px 14px;font-size:13px"><b>확인 사항</b><ul style="margin:4px 0 0;padding-left:18px">${ocQuestions(dg, peer).map(q => `<li>${q}</li>`).join('')}</ul></div>` : ''}
