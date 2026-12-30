@@ -743,9 +743,42 @@ function renderDaily() {
   $('calGrid').innerHTML = html;
 }
 
+// 엑셀의 "적정시간" 두 줄: 사전 스케줄 진단과 같은 계산(생산성 100% 1차 목표를 표준스케줄 V1의 요일 배치대로 나눔).
+// paid = 휴게 제외(생산성 기준), gross = 휴게 포함(근무표 기준). 계산 파일(std-gen.js·labor-calc.js)을 그대로 써서 규칙이 바뀌면 함께 바뀐다.
+// 목표가 주 단위라 월~일 주 전체 매출로 계산한다(월 경계 주는 옆 달 실적·예측 포함).
+function stdHoursByDay(codes, dates, asOf, rosters) {
+  const out = {};
+  const mondayOf = d => addD(d, -((new Date(d + 'T00:00:00').getDay() + 6) % 7));
+  for (const ws of new Set(dates.map(mondayOf))) {
+    const week = Array.from({ length: 7 }, (_, i) => addD(ws, i));
+    for (const code of codes) {
+      const m = SALES[code] || new Map();
+      const days = week.map((d, i) => {
+        const run = getRun(d.slice(0, 7)), f = run && run.daily.stores[code];
+        const sales = asOf && d <= asOf ? (m.get(d) || 0) : (f && f.daily[d]) || 0;
+        return { sales, wd: i, hol: OT_HOLIDAYS.has(d) };
+      });
+      const total = days.reduce((t, x) => t + x.sales, 0), nOpen = days.filter(x => x.sales > 0).length;
+      if (!nOpen) continue;
+      const hours = total / prodTargetAt(total / nOpen / 1e6);
+      const ro = rosters.find(r => r.store_code === code && r.ym <= week[6].slice(0, 7)); // 최신 달이 먼저
+      const g = stdGen({ days, hours, foh: ro ? +ro.foh || 0 : 2, boh: ro ? +ro.boh || 0 : 1 });
+      if (!g.mh) continue;
+      const k = hours / g.mh;
+      week.forEach((d, i) => {
+        if (!days[i].sales) return;
+        const o = out[d] || (out[d] = { paid: 0, gross: 0 });
+        o.paid += g.days[i].mh * k;
+        o.gross += g.days[i].shifts.reduce((t, x) => t + (x.end - x.start), 0) * k;
+      });
+    }
+  }
+  return out;
+}
+
 // 무료판 SheetJS는 셀 서식을 저장하지 못해, 만든 xlsx(zip)의 styles.xml과 시트 XML을 고쳐 넣는다.
-// 모든 칸에 테두리, 숫자는 천 단위 구분, fillRow(1부터) 행은 연보라 배경.
-function styledSheetBytes(wb, { fillRow, decimalRow }) {
+// 모든 칸에 테두리, 숫자는 천 단위 구분, fillRow(1부터) 행은 연보라, hourRows 행은 노랑 배경.
+function styledSheetBytes(wb, { fillRow, decimalRow, hourRows }) {
   const cfb = XLSX.CFB.read(new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })), { type: 'array' });
   const enc = new TextEncoder(), dec = new TextDecoder();
   const patch = (path, fn) => {
@@ -759,15 +792,15 @@ function styledSheetBytes(wb, { fillRow, decimalRow }) {
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
     '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts>' +
     '<fonts count="1"><font><sz val="11"/><name val="맑은 고딕"/><family val="2"/></font></fonts>' +
-    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
-    '<fill><patternFill patternType="solid"><fgColor rgb="FFE4DFEC"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+    '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFE4DFEC"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>' +
     `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${['left', 'right', 'top', 'bottom'].map(side).join('')}<diagonal/></border></borders>` +
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-    `<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(0, 0)}${xf(3, 0)}${xf(164, 0)}${xf(0, 2)}${xf(3, 2)}</cellXfs>` +
+    `<cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(0, 0)}${xf(3, 0)}${xf(164, 0)}${xf(0, 2)}${xf(3, 2)}${xf(0, 3)}${xf(164, 3)}</cellXfs>` +
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
   patch('/xl/worksheets/sheet1.xml', xml => xml.replace(/<c r="([A-Z]+)(\d+)"(?: s="\d+")?/g, (m, col, row) => {
     const label = col === 'A', filled = +row === fillRow;
-    const style = filled ? (label ? 4 : 5) : label ? 1 : +row === decimalRow ? 3 : 2;
+    const style = hourRows.includes(+row) ? (label ? 6 : 7) : filled ? (label ? 4 : 5) : label ? 1 : +row === decimalRow ? 3 : 2;
     return `<c r="${col}${row}" s="${style}"`;
   }));
   return XLSX.CFB.write(cfb, { fileType: 'zip', type: 'array' });
@@ -775,7 +808,7 @@ function styledSheetBytes(wb, { fillRow, decimalRow }) {
 
 // 매장 일별 "엑셀 다운로드" — 캘린더가 표가 아니라 커스텀 div 그리드라 downloadTablesAsExcel로는 못 읽는다.
 // renderDaily()와 같은 계산을 다시 돌려, 날짜가 가로(열)로 가는 표로 내보낸다.
-function exportDailyXlsx() {
+async function exportDailyXlsx() {
   if (typeof XLSX === 'undefined') { alert('엑셀 라이브러리가 로드되지 않았습니다.'); return; }
   const sel = $('dailyStore').value || '__ALL__';
   const isBrand = sel === '__ALL__';
@@ -790,6 +823,11 @@ function exportDailyXlsx() {
   const dates = monthDates(ym);
   const aoa = [['날짜', '요일', '실적', '전년 동일요일(-364일) 실적', '성장율(%)', '예측(실적 있는 날은 실적)']];
   const asOf = lastActualDate(ym); // 이 날까지는 예측 줄에 실적을 넣는다
+  const ro = await sb.from('ot_staff_roster_side').select('ym,store_code,foh,boh').lte('ym', addD(dates[dates.length - 1], 6).slice(0, 7)).order('ym', { ascending: false }).limit(1000);
+  if (ro.error) { alert('정직원 등록 인원을 불러오지 못했습니다: ' + ro.error.message); return; }
+  const hrs = stdHoursByDay(codes, dates, asOf, ro.data || []);
+  const r1 = v => Math.round(v * 10) / 10;
+  aoa[0].push('적정시간(휴게 제외 - 생산성 기준)', '적정시간(휴게 포함 - 근무표 기준)');
   for (const d of dates) {
     const fv = f ? fDay(d) : null, av = isBrand ? actDay(d) : m.get(d);
     const closed = isBrand ? OT_CLOSED_DATES.has(d) : (isClosed(code, d) || (fv === 0 && f && !av));
@@ -807,14 +845,14 @@ function exportDailyXlsx() {
     } else if (av > 0 && pv > 0) {
       growth = (av / pv - 1) * 100;
     }
-    aoa.push([d, WD[dowIdx(d)], closed ? '휴점' : (av || ''), pv || '', growth !== null ? Number(growth.toFixed(1)) : '', asOf && d <= asOf ? (av || 0) : (fv != null ? fv : '')]);
+    aoa.push([d, WD[dowIdx(d)], closed ? '휴점' : (av || ''), pv || '', growth !== null ? Number(growth.toFixed(1)) : '', asOf && d <= asOf ? (av || 0) : (fv != null ? fv : ''), hrs[d] ? r1(hrs[d].paid) : '', hrs[d] ? r1(hrs[d].gross) : '']);
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa[0].map((_, i) => aoa.map(row => row[i]))); // 행·열 바꿈
-  ws['!cols'] = [{ wch: 28 }, ...dates.map(() => ({ wch: 12 }))];
+  ws['!cols'] = [{ wch: 34 }, ...dates.map(() => ({ wch: 12 }))];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, ymLabel(ym).replace(/\s+/g, ''));
   const storeTag = isBrand ? '브랜드전체' : (OT_DATA[code]?.name || code);
-  const bytes = styledSheetBytes(wb, { fillRow: 6, decimalRow: 5 });
+  const bytes = styledSheetBytes(wb, { fillRow: 6, decimalRow: 5, hourRows: [7, 8] });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   a.download = `매장일별_${storeTag}_${ym}.xlsx`;
