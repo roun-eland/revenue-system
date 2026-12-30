@@ -432,9 +432,9 @@ function ocHourTable(code, ym) {
   const cols = OC_WEEK.map((_, wd) => {
     const ds = days.filter(d => !OT_HOLIDAYS.has(d.date) && (new Date(d.date + 'T00:00:00').getDay() + 6) % 7 === wd);
     const split = ds.filter(d => d.foh && d.boh);
-    const avg = (list, key, h) => list.length ? half(ocMean(list.map(d => +hourIdx(d[key], h) || 0))) : null;
+    const avg = (all, key, h) => { const list = h >= 22 ? all.filter(d => d[key].length > 13) : all; return list.length ? half(ocMean(list.map(d => +hourIdx(d[key], h) || 0))) : null; };
     const k = wd >= 5 ? 2 : wd === 4 ? 1 : 0;
-    return std[k].map((r, i) => [
+    return [...std[k], [0, 0, 0, 0, 0]].map((r, i) => [
       [avg(split, 'foh', 9 + i), r[0]],
       [avg(split, 'boh', 9 + i), r[1] + r[2] + r[3] + r[4]],
       [avg(ds, 'byHour', 9 + i), r[0] + r[1] + r[2] + r[3] + r[4]]]);
@@ -449,8 +449,8 @@ function ocHourTable(code, ym) {
   const total = cols.map(c => [0, 1, 2].map(j => c.some(r => r[j][0] == null) ? [null, 0] : [c.reduce((t, r) => t + r[j][0], 0), c.reduce((t, r) => t + r[j][1], 0)]));
   return head + `<div style="overflow-x:auto"><table style="width:100%;min-width:900px;border-collapse:collapse;table-layout:fixed;font-size:12px"><colgroup><col style="width:58px">${'<col>'.repeat(21)}</colgroup>
     <thead><tr>${th('시간', 'rowspan="2"')}${OC_WEEK.map(w => th(w, 'colspan="3"')).join('')}</tr><tr>${OC_WEEK.map(() => th('홀') + th('주방') + th('합계')).join('')}</tr></thead>
-    <tbody>${Array.from({ length: 13 }, (_, i) => line(`${9 + i}시`, cols.map(c => c[i]))).join('')}${line('근무시간', total, true)}</tbody></table></div>
-    <p class="dnote" style="margin:6px 0 0">${+ym.slice(5)}월 요일별 평균 인원(0.5 단위, 휴게 제외, 공휴일 제외). <b style="background:#f9c9c9">빨강</b> = 적정스케줄보다 많음, <b style="background:#d9efc8">초록</b> = 같거나 적음. 칸에 마우스를 올리면 기준 인원이 보입니다. 기준은 이 달 일평균 매출(월~목 ${Math.round(sales[0] / 1e4).toLocaleString('ko-KR')}만, 금 ${Math.round(sales[1] / 1e4).toLocaleString('ko-KR')}만, 토·일 ${Math.round(sales[2] / 1e4).toLocaleString('ko-KR')}만원)로 만든 것이며, 합계에는 홀/주방 구분이 안 된 인원도 포함됩니다. 9시 이전·22시 이후 근무는 빠져 있습니다.</p>`;
+    <tbody>${Array.from({ length: 14 }, (_, i) => line(`${9 + i}시`, cols.map(c => c[i]))).join('')}${line('근무시간', total, true)}</tbody></table></div>
+    <p class="dnote" style="margin:6px 0 0">${+ym.slice(5)}월 요일별 평균 인원(0.5 단위, 휴게 제외, 공휴일 제외). <b style="background:#f9c9c9">빨강</b> = 적정스케줄보다 많음, <b style="background:#d9efc8">초록</b> = 같거나 적음. 칸에 마우스를 올리면 기준 인원이 보입니다. 기준은 이 달 일평균 매출(월~목 ${Math.round(sales[0] / 1e4).toLocaleString('ko-KR')}만, 금 ${Math.round(sales[1] / 1e4).toLocaleString('ko-KR')}만, 토·일 ${Math.round(sales[2] / 1e4).toLocaleString('ko-KR')}만원)로 만든 것이며, 합계에는 홀/주방 구분이 안 된 인원도 포함됩니다. 22시(22~23시)는 적정스케줄이 끝난 뒤라 기준이 0입니다. 9시 이전·23시 이후 근무는 빠져 있습니다.</p>`;
 }
 
 // 시간대 그래프의 표(계획) 검정선 — 2026-12-22 사용자 지시로 숨김. true로 바꾸면 선과 음영이 다시 나온다.
