@@ -743,8 +743,38 @@ function renderDaily() {
   $('calGrid').innerHTML = html;
 }
 
+// 무료판 SheetJS는 셀 서식을 저장하지 못해, 만든 xlsx(zip)의 styles.xml과 시트 XML을 고쳐 넣는다.
+// 모든 칸에 테두리, 숫자는 천 단위 구분, fillRow(1부터) 행은 연보라 배경.
+function styledSheetBytes(wb, { fillRow, decimalRow }) {
+  const cfb = XLSX.CFB.read(new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })), { type: 'array' });
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const patch = (path, fn) => {
+    const file = XLSX.CFB.find(cfb, path);
+    file.content = enc.encode(fn(dec.decode(new Uint8Array(file.content))));
+    file.size = file.content.length;
+  };
+  const xf = (numFmt, fill) => `<xf numFmtId="${numFmt}" fontId="0" fillId="${fill}" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/>`;
+  const side = t => `<${t} style="thin"><color auto="1"/></${t}>`;
+  patch('/xl/styles.xml', () => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts>' +
+    '<fonts count="1"><font><sz val="11"/><name val="맑은 고딕"/><family val="2"/></font></fonts>' +
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFE4DFEC"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+    `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${['left', 'right', 'top', 'bottom'].map(side).join('')}<diagonal/></border></borders>` +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    `<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(0, 0)}${xf(3, 0)}${xf(164, 0)}${xf(0, 2)}${xf(3, 2)}</cellXfs>` +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
+  patch('/xl/worksheets/sheet1.xml', xml => xml.replace(/<c r="([A-Z]+)(\d+)"(?: s="\d+")?/g, (m, col, row) => {
+    const label = col === 'A', filled = +row === fillRow;
+    const style = filled ? (label ? 4 : 5) : label ? 1 : +row === decimalRow ? 3 : 2;
+    return `<c r="${col}${row}" s="${style}"`;
+  }));
+  return XLSX.CFB.write(cfb, { fileType: 'zip', type: 'array' });
+}
+
 // 매장 일별 "엑셀 다운로드" — 캘린더가 표가 아니라 커스텀 div 그리드라 downloadTablesAsExcel로는 못 읽는다.
-// renderDaily()와 같은 계산을 그대로 다시 돌려 날짜별 행으로 펴서 내보낸다.
+// renderDaily()와 같은 계산을 다시 돌려, 날짜가 가로(열)로 가는 표로 내보낸다.
 function exportDailyXlsx() {
   if (typeof XLSX === 'undefined') { alert('엑셀 라이브러리가 로드되지 않았습니다.'); return; }
   const sel = $('dailyStore').value || '__ALL__';
@@ -778,12 +808,17 @@ function exportDailyXlsx() {
     }
     aoa.push([d, WD[dowIdx(d)], closed ? '휴점' : (av || ''), pv || '', growth !== null ? Number(growth.toFixed(1)) : '', fv != null ? fv : '']);
   }
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{ wch: 12 }, { wch: 6 }, { wch: 12 }, { wch: 20 }, { wch: 10 }, { wch: 12 }];
+  const ws = XLSX.utils.aoa_to_sheet(aoa[0].map((_, i) => aoa.map(row => row[i]))); // 행·열 바꿈
+  ws['!cols'] = [{ wch: 28 }, ...dates.map(() => ({ wch: 12 }))];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, ymLabel(ym).replace(/\s+/g, ''));
   const storeTag = isBrand ? '브랜드전체' : (OT_DATA[code]?.name || code);
-  XLSX.writeFile(wb, `매장일별_${storeTag}_${ym}.xlsx`);
+  const bytes = styledSheetBytes(wb, { fillRow: 6, decimalRow: 5 });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.download = `매장일별_${storeTag}_${ym}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 document.getElementById('dailyExportBtn')?.addEventListener('click', exportDailyXlsx);
 
