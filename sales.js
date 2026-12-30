@@ -560,7 +560,7 @@ function renderBrand() {
   const vsT = fcT ? (landT / fcT - 1) * 100 : 0;
   const shown = rows.filter(r => !salesHidden(r.code, ym));
   $('brandKpis').innerHTML = `
-    <div><div class="k">월초 예상 매출</div><div class="v">${eok1(fcT)}</div><div class="s">${shown.length}개 매장 · 확정 v${open.version}</div></div>
+    <div><div class="k">월초 예상 매출</div><div class="v">${eok1(fcT)}</div><div class="s">${shown.length}개 매장 · 확정 v${open.version} (${String(open.published_at).slice(5, 10).replace('-', '/')} 발행)</div></div>
     <div><div class="k">현재 예상 매출</div><div class="v">${eok1(landT)}</div><div class="s">예측 대비 <b style="color:${signColor(vsT)}">${vsT >= 0 ? '+' : ''}${vsT.toFixed(1)}%</b> · 누적 매출 ${asOf ? eok1(actT) : '—'}</div></div>
     <div><div class="k">동일매장 성장율</div><div class="v" style="color:${ssg ? growColor(ssg.g) : 'inherit'}">${ssg ? (ssg.g >= 0 ? '+' : '') + ssg.g.toFixed(1) + '%' : '—'}</div>
       <div class="s">${ssg ? `전년 ${ssg.from.slice(5).replace('-', '/')}~${ssg.to.slice(5).replace('-', '/')} (요일 맞춤·공휴일 제외) · ${ssg.n}개점` : '실적 업로드 대기'}</div></div>
