@@ -76,6 +76,157 @@ function psStdPlan(code, exp, t1) {
 }
 const psDayTgt = (r, i) => (r.std ? r.std.days[i].tgt : 0);
 
+// ---------- 적정스케줄 엑셀 (2026-12-30) ----------
+// 선택한 주가 속한 달의 예상 매출로 생산성 100%가 나오는 시간대×파트 인원표(월~목 / 금 / 토~일)를 만든다.
+// 묶음별 하루 평균 매출로 '표준 한 주'를 만들어 표준스케줄 V1을 돌리고, 표의 주 합계(월~목×4 + 금 + 토일×2)가
+// 100% 시간을 넘지 않을 때까지 배정 시간을 조금씩 낮춘다. 공휴일은 토~일 묶음에 넣는다.
+const PS_STD_COLS = ['홀', '핫', '콜·야채', '육절기', 'DMO'];
+const PS_STD_GROUPS = [{ title: '월요일~목요일', days: [0, 1, 2, 3], n: 4 }, { title: '금요일', days: [4], n: 1 }, { title: '토요일~일요일', days: [5, 6], n: 2 }];
+function psStdBuild(sales, ft) { // sales = [월~목, 금, 토일] 하루 평균 매출(원)
+  const byDay = [0, 1, 2, 3, 4, 5, 6].map(wd => sales[wd < 4 ? 0 : wd === 4 ? 1 : 2]);
+  const week = byDay.reduce((a, b) => a + b, 0), target = week / prodTargetAt(week / 7 / 1e6);
+  let best = null;
+  for (let f = 1; f >= 0.85; f -= 0.005) {
+    const g = stdGen({ days: byDay.map((v, wd) => ({ sales: v, wd, hol: false })), hours: target * f, foh: ft.foh, boh: ft.boh });
+    const reps = PS_STD_GROUPS.map(x => { // 묶음의 대표 요일 = 총 시간이 묶음 평균에 가장 가까운 날
+      const list = x.days.map(i => g.days[i]), avg = list.reduce((t, o) => t + o.mh, 0) / list.length;
+      return list.slice().sort((a, b) => Math.abs(a.mh - avg) - Math.abs(b.mh - avg))[0];
+    });
+    const hours = reps.reduce((t, o, i) => t + o.mh * PS_STD_GROUPS[i].n, 0);
+    if (!best || hours < best.hours) best = { reps, hours, week, target };
+    if (hours <= target) break; // 필수 인원 때문에 못 내려가면 가장 적은 안을 쓴다
+  }
+  return best;
+}
+// V1 대표일 → 묶음별 [13시간][5파트] 인원
+function psStdV1Values(reps) {
+  const colOf = p => (p === '콜' || p === '야채' ? '콜·야채' : p);
+  // 30분 칸 i(9시=0)에 근무 중(휴게 제외)인지
+  const on = (x, i) => i >= x.a && i < x.b && !(x.bs != null && i >= x.bs && i < x.bs + x.br);
+  return reps.map(o => Array.from({ length: 13 }, (_, h) => PS_STD_COLS.map(c => o.shifts.filter(x => colOf(x.p) === c).reduce((t, x) => t + (on(x, h * 2) + on(x, h * 2 + 1)) / 2, 0))));
+}
+// 필수 인원만으로 100% 시간을 넘는 저매출 매장용: 9~11월 실제 시간대별 근무(출퇴근 기록)를 뼈대로 100% 시간 안에 맞춘다.
+const PS_ACT_FROM = '2026-09-01', PS_ACT_TO = '2026-11-30';
+// 시간대 총원을 파트로 나눔. 0.5 단위 = 30분 근무 또는 한 사람이 두 파트 겸업.
+// 평일: 핫↔콜·야채, 육절기↔DMO 겸업. 주말: 콜은 겸업하지 않고 육절기↔DMO만.
+function psStdSplit(n, hour, weekend, share) {
+  const v = [0, 0, 0, 0, 0]; // 홀, 핫, 콜·야채, 육절기, DMO
+  if (!(n > 0)) return v;
+  const open = hour >= 10 && hour < 21;
+  v[0] = Math.min(n, Math.max(open ? 1 : 0, Math.round(n * share * 2) / 2));
+  const order = weekend ? [1, 1, 2, 2, 3, 4, 2, 2, 3, 4, 1, 1] : [1, 2, 3, 4, 2, 1, 3, 4];
+  const usable = order.filter(c => !(c === 4 && hour < 11) && !(c === 3 && hour < 10));
+  for (let u = Math.round((n - v[0]) * 2), i = 0; u > 0; u--, i++) v[usable[i % usable.length]] += 0.5;
+  return v;
+}
+// curves = [월~목, 금, 토일]의 13시간 평균 총원, target = 주 100% 시간
+function psStdActValues(curves, target, sales) {
+  const n = PS_STD_GROUPS.map(x => x.n), week = curves.reduce((t, c, k) => t + c.reduce((a, b) => a + b, 0) * n[k], 0);
+  const f = Math.min(1, target / week);
+  const tot = curves.map(c => c.map(v => Math.round(v * f * 2) / 2));
+  const sum = () => tot.reduce((t, c, k) => t + c.reduce((a, b) => a + b, 0) * n[k], 0);
+  while (f < 1 && sum() > target) { // 반올림으로 넘친 만큼, 가장 많이 올림된 칸부터 0.5씩 뺀다
+    let best = null;
+    tot.forEach((c, k) => c.forEach((v, h) => { const over = v - curves[k][h] * f; if (v >= 0.5 && (!best || over > best.over)) best = { k, h, over }; }));
+    tot[best.k][best.h] -= 0.5;
+  }
+  const values = tot.map((c, k) => c.map((v, h) => psStdSplit(v, 9 + h, k === 2, sales[k] < 4.5e6 ? 0.41 : sales[k] < 6.5e6 ? 0.46 : 0.52)));
+  return { values, hours: sum(), actual: week };
+}
+async function psStdActCurves(code) {
+  const { data, error } = await sb.from('ot_labor_daily').select('work_date,by_hour,mate_mh,ft_mh').eq('store_code', code).gte('work_date', PS_ACT_FROM).lte('work_date', PS_ACT_TO).limit(200);
+  if (error) throw new Error(error.message);
+  const sum = [0, 1, 2].map(() => Array(13).fill(0)), cnt = [0, 0, 0];
+  for (const r of data || []) {
+    if (!r.by_hour || !((+r.mate_mh || 0) + (+r.ft_mh || 0) > 0)) continue;
+    const dow = psDow(r.work_date), k = OT_HOLIDAYS.has(r.work_date) || dow === 0 || dow === 6 ? 2 : dow === 5 ? 1 : 0;
+    for (let h = 0; h < 13; h++) sum[k][h] += +hourIdx(r.by_hour, 9 + h) || 0;
+    cnt[k]++;
+  }
+  return cnt.every(c => c >= 4) ? sum.map((c, k) => c.map(v => v / cnt[k])) : null;
+}
+function psStdTables(values) {
+  return PS_STD_GROUPS.map((x, k) => {
+    const rows = values[k].map((v, h) => [`${9 + h}~${10 + h}시`, ...v, v.reduce((a, b) => a + b, 0)]);
+    const foot = ['근무시간', ...[1, 2, 3, 4, 5, 6].map(c => rows.reduce((t, r) => t + r[c], 0))];
+    return [[x.title, '', '', '', '', '', ''], ['시간', ...PS_STD_COLS, '합계'], ...rows, foot];
+  });
+}
+// 그 달 영업일의 묶음별 하루 평균 예상 매출 (확정 예측, 없으면 최근 같은 요일)
+function psStdMonthSales(code, ym) {
+  const last = new Date(+ym.slice(0, 4), +ym.slice(5), 0).getDate(), sum = [0, 0, 0], n = [0, 0, 0];
+  for (let i = 1; i <= last; i++) {
+    const d = `${ym}-${String(i).padStart(2, '0')}`, v = psExpected(code, d).v, dow = psDow(d);
+    if (!(v > 0)) continue;
+    const k = OT_HOLIDAYS.has(d) || dow === 0 || dow === 6 ? 2 : dow === 5 ? 1 : 0;
+    sum[k] += v; n[k]++;
+  }
+  return n.every(x => x) ? sum.map((v, k) => v / n[k]) : null;
+}
+// 무료판 SheetJS는 셀 서식을 저장하지 못해, 만든 xlsx(zip)의 styles.xml과 시트 XML을 고쳐 넣는다.
+// 2행 연보라 머리글, 16행 연두 합계, 3~16행 테두리·가운데 정렬, 7번째 칸(합계)은 굵게.
+function psStyledBytes(wb) {
+  const cfb = XLSX.CFB.read(new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })), { type: 'array' });
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const patch = (path, fn) => {
+    const file = XLSX.CFB.find(cfb, path);
+    file.content = enc.encode(fn(dec.decode(new Uint8Array(file.content))));
+    file.size = file.content.length;
+  };
+  const font = b => `<font>${b ? '<b/>' : ''}<sz val="11"/><name val="맑은 고딕"/><family val="2"/></font>`;
+  const fill = rgb => `<fill><patternFill patternType="solid"><fgColor rgb="${rgb}"/><bgColor indexed="64"/></patternFill></fill>`;
+  const side = t => `<${t} style="thin"><color rgb="FFBFBFBF"/></${t}>`;
+  const xf = (f, fi) => `<xf numFmtId="0" fontId="${f}" fillId="${fi}" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`;
+  patch('/xl/styles.xml', () => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    `<fonts count="2">${font(false)}${font(true)}</fonts>` +
+    `<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fill('FFE4DFEC')}${fill('FFE2EFDA')}</fills>` +
+    `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${['left', 'right', 'top', 'bottom'].map(side).join('')}<diagonal/></border></borders>` +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    `<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(1, 2)}${xf(0, 0)}${xf(1, 0)}${xf(1, 3)}</cellXfs>` +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
+  patch('/xl/worksheets/sheet1.xml', xml => xml.replace(/<c r="([A-Z]+)(\d+)"(?: s="\d+")?/g, (m, col, row) => {
+    const r = +row, total = (col.charCodeAt(0) - 65) % 7 === 6;
+    const style = r === 2 ? 1 : r === 16 ? 4 : r >= 3 && r <= 15 ? (total ? 3 : 2) : 0;
+    return `<c r="${col}${row}" s="${style}"`;
+  }));
+  return XLSX.CFB.write(cfb, { fileType: 'zip', type: 'array' });
+}
+async function psStdDownload() {
+  if (typeof XLSX === 'undefined') { alert('엑셀 라이브러리가 로드되지 않았습니다.'); return; }
+  const code = PS_S.store, D = PS_S.data;
+  if (!code || !D) { alert('매장을 먼저 선택해 주세요.'); return; }
+  const ym = D.dates[3].slice(0, 7), sales = psStdMonthSales(code, ym); // 주의 목요일이 속한 달
+  if (!sales) { alert('이 달의 예상 매출이 없어 적정스케줄을 만들 수 없습니다.'); return; }
+  const ft = D.ft[code] || { foh: 2, boh: 1 }, name = OT_DATA[code].name;
+  const r = psStdBuild(sales, ft);
+  let values = psStdV1Values(r.reps), hours = r.hours, basis = null;
+  if (r.hours > r.target * 1.005) { // 필수 인원 기준으로는 100%가 안 되는 매장
+    let curves = null;
+    try { curves = await psStdActCurves(code); } catch (e) { alert('실제 근무 기록을 불러오지 못했습니다: ' + e.message); return; }
+    if (curves) {
+      const act = psStdActValues(curves, r.target, sales);
+      values = act.values; hours = act.hours;
+      basis = `필수 인원 기준(${Math.round(r.hours)}h)은 100% 시간을 넘어, 2026년 9~11월 실제 시간대별 근무(주 ${Math.round(act.actual)}h)를 바탕으로 만들었습니다. 파트는 겸업 규칙으로 나눈 안입니다(평일 핫↔콜·야채, 육절기↔DMO / 주말 육절기↔DMO).`;
+    }
+  }
+  const t = psStdTables(values);
+  const aoa = t[0].map((_, i) => t.flatMap(x => x[i]));
+  const man = v => Math.round(v / 1e4).toLocaleString('ko-KR');
+  aoa.push([], [`${name} · ${+ym.slice(0, 4)}년 ${+ym.slice(5)}월 예상 매출 기준 · 하루 평균: 월~목 ${man(sales[0])}만원, 금 ${man(sales[1])}만원, 토·일 ${man(sales[2])}만원`],
+    [`주간: 생산성 100% 시간 ${Math.round(r.target)}h, 이 표의 시간 ${Math.round(hours * 10) / 10}h (생산성 ${Math.round(r.target / hours * 100)}%) · 정직원 홀 ${ft.foh}명, 주방 ${ft.boh}명 포함 · 휴게 제외, 0.5는 30분 근무${basis ? ' 또는 두 파트 겸업' : ''}`]);
+  if (basis) aoa.push([basis]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = Array.from({ length: 21 }, () => ({ wch: 9.5 }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '적정스케줄');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([new Uint8Array(psStyledBytes(wb))], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.download = `적정스케줄_${name}_${ym}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 // ---------- 진단 ----------
 function psDiag(code) {
   const D = PS_S.data, dates = D.dates;
@@ -384,11 +535,13 @@ function psBuild() {
   root.innerHTML = `
     <div class="ps-tabs" id="psTabs"><button data-t="sum" class="on">스케줄 종합현황</button><button data-t="up">업로드 · 매장진단</button><button data-t="guide">기준 안내</button></div>
     <div class="plan-actions" style="margin:0 0 14px"><label class="fld" style="min-width:230px">주차<select id="psWeek">${opts.join('')}</select></label>
-      <label class="fld" id="psStoreWrap" style="min-width:190px" hidden>매장<select id="psStore"></select></label></div>
+      <label class="fld" id="psStoreWrap" style="min-width:190px" hidden>매장<select id="psStore"></select></label>
+      <button class="btn" type="button" id="psStdDl" style="align-self:flex-end" hidden>적정스케줄 다운받기 ⬇</button></div>
     <div id="psBody"></div>`;
   $('psWeek').value = lcAddDay(cur, 7); PS_S.week = $('psWeek').value;
   $('psWeek').onchange = () => { PS_S.week = $('psWeek').value; PS_S.parsed = { foh: null, boh: null }; psRefresh(); };
   $('psStore').onchange = () => { PS_S.store = $('psStore').value; PS_S.parsed = { foh: null, boh: null }; psRender(); };
+  $('psStdDl').onclick = psStdDownload;
   $('psTabs').querySelectorAll('button').forEach(b => b.onclick = () => { PS_S.tab = b.dataset.t; psRender(); });
 }
 async function initPresched() {
@@ -405,7 +558,7 @@ async function psRefresh() {
 }
 function psRender() {
   document.querySelectorAll('#psTabs button').forEach(b => b.classList.toggle('on', b.dataset.t === PS_S.tab));
-  $('psStoreWrap').hidden = PS_S.tab !== 'up';
+  $('psStoreWrap').hidden = $('psStdDl').hidden = PS_S.tab !== 'up';
   if (!PS_S.data) return;
   if (PS_S.tab === 'sum') psRenderSum(); else if (PS_S.tab === 'up') psRenderUp(); else psRenderGuide();
 }
