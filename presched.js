@@ -140,12 +140,22 @@ function psStdCheck(days) {
   }));
   return bad;
 }
+const PS_STD_SHEET_COLS = ['홀', '핫', '콜', '야채', '육절기', 'DMO'];
+const PS_STD_W = PS_STD_SHEET_COLS.length + 2; // 묶음 하나의 열 수 (시간 + 파트 + 합계)
 function psStdTables(values) {
   return PS_STD_GROUPS.map((x, k) => {
-    const rows = values[k].map((v, h) => [`${9 + h}~${10 + h}시`, ...v, v.reduce((a, b) => a + b, 0)]);
-    const foot = ['근무시간', ...[1, 2, 3, 4, 5, 6].map(c => rows.reduce((t, r) => t + r[c], 0))];
-    return [[x.title, '', '', '', '', '', ''], ['시간', ...PS_STD_COLS, '합계'], ...rows, foot];
+    const rows = values[k].map(([hall, hot, cold, slicer, dmo], h) => {
+      const veg = Math.min(cold, 1), v = [hall, hot, cold - veg, veg, slicer, dmo];
+      return [`${9 + h}~${10 + h}시`, ...v, v.reduce((a, b) => a + b, 0)];
+    });
+    const foot = ['근무시간', ...Array.from({ length: PS_STD_W - 1 }, (_, c) => rows.reduce((t, r) => t + r[c + 1], 0))];
+    return [[x.title, ...Array(PS_STD_W - 1).fill('')], ['시간', ...PS_STD_SHEET_COLS, '합계'], ...rows, foot];
   });
+}
+// 겸업으로 비운 칸(0)의 엑셀 주소. merged의 파트 2 = 콜, 3 = DMO(육절기가 겸업)
+function psStdMarked(merged) {
+  const colName = n => (n >= 26 ? 'A' : '') + String.fromCharCode(65 + n % 26), at = { 2: 3, 3: 6 };
+  return new Set(merged.flatMap((list, k) => list.map(([h, c]) => colName(k * PS_STD_W + at[c]) + (3 + h))));
 }
 // 그 달 영업일의 묶음별 하루 평균 예상 매출 (확정 예측, 없으면 최근 같은 요일)
 function psStdMonthSales(code, ym) {
@@ -181,7 +191,7 @@ function psStyledBytes(wb, marked) {
     `<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${xf(1, 2)}${xf(0, 0)}${xf(1, 0)}${xf(1, 3)}${xf(0, 4)}</cellXfs>` +
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
   patch('/xl/worksheets/sheet1.xml', xml => xml.replace(/<c r="([A-Z]+)(\d+)"(?: s="\d+")?/g, (m, col, row) => {
-    const r = +row, total = (col.charCodeAt(0) - 65) % 7 === 6;
+    const r = +row, idx = [...col].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1, total = idx % PS_STD_W === PS_STD_W - 1;
     const style = marked.has(col + row) ? 5 : r === 2 ? 1 : r === 16 ? 4 : r >= 3 && r <= 15 ? (total ? 3 : 2) : 0;
     return `<c r="${col}${row}" s="${style}"`;
   }));
@@ -201,11 +211,10 @@ function psStdDownload() {
   const man = v => Math.round(v / 1e4).toLocaleString('ko-KR');
   aoa.push([], [`${name} · ${+ym.slice(0, 4)}년 ${+ym.slice(5)}월 예상 매출 기준 · 하루 평균: 월~목 ${man(sales[0])}만원, 금 ${man(sales[1])}만원, 토·일 ${man(sales[2])}만원`],
     [`주간: 생산성 100% 시간 ${Math.round(r.target)}h, 이 표의 시간 ${r.hours}h (생산성 ${Math.round(r.target / r.hours * 100)}%) · 정직원 포함 총인원 · 휴게 제외, 0.5는 30분 근무`],
-    [r.applied.length ? `겸업(주황 칸): ${r.applied.join(' / ')}. 주말 콜은 겸업하지 않습니다.` : '겸업 없음 (주방은 일산 기준표 그대로)']);
-  const marked = new Set();
-  r.merged.forEach((list, k) => list.forEach(([h, c]) => marked.add(String.fromCharCode(65 + k * 7 + 1 + c) + (3 + h))));
+    [r.applied.length ? `주황 칸(0): 따로 사람을 두지 않고 겸업합니다. 콜은 야채 담당, DMO는 육절기 담당 · ${r.applied.join(' / ')}` : '겸업 없음 (주방은 일산 기준표 그대로)']);
+  const marked = psStdMarked(r.merged);
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = Array.from({ length: 21 }, () => ({ wch: 9.5 }));
+  ws['!cols'] = Array.from({ length: 3 * PS_STD_W }, () => ({ wch: 9.5 }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '적정스케줄');
   const a = document.createElement('a');
