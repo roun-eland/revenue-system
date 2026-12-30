@@ -487,23 +487,17 @@ async function uploadAtt(file) {
       (data || []).forEach(x => partOf.set(x.emp_id, x.part));
       if (!data || data.length < 1000) break;
     }
-    // 정직원은 급여대장에 없어서, (선택) 맨파워 현황에서 매장+이름 → FOH/BOH를 읽어 이 파일의 사번과 이어 준다 (이름은 메모리에서만 쓰고 버린다)
+    // 정직원은 급여대장에 없어서, ④에 올린 맨파워 현황의 매장+이름 → FOH/BOH로 이 파일의 사번과 이어 준다 (이름은 메모리에서만 쓰고 저장하지 않는다)
     let rosterNote = '';
-    const rf = $('acAttRoster') && $('acAttRoster').files && $('acAttRoster').files[0];
-    if (rf) {
-      const rr = parseRoster(await sheetRows(rf), new Set(Object.keys(OT_DATA)), { keepNames: true });
-      if (rr.errors.length) rosterNote = ` · <span style="color:var(--warn)">맨파워 현황을 읽지 못해 정직원 연결은 건너뜀: ${rr.errors[0]}</span>`;
-      else {
-        const side = new Map(), ftNew = new Map();
-        rr.stores.forEach(s => (s.people || []).forEach(p => side.set(s.code + '|' + p.name, p.side)));
-        rows.forEach(r => {
-          if (!FT_ROLE_SET.has(String(r[3]).trim())) return;
-          const code = toCode(r[2]), sd = code ? side.get(code + '|' + String(r[nameIdx]).trim()) : null, id = String(r[0]).trim();
-          if (sd && !ftNew.has(id)) ftNew.set(id, { emp_id: id, part: sd, kind: 'ft', store_code: code, updated_at: new Date().toISOString() });
-        });
-        if (ftNew.size) { await upsertChunks('ot_person_part', [...ftNew.values()], 'emp_id'); ftNew.forEach((v, id) => partOf.set(id, v.part)); }
-        rosterNote = ` · 정직원 ${ftNew.size}명을 맨파워 현황의 홀/주방에 연결 (사번과 홀/주방만 저장)`;
-      }
+    if (rosterSides) {
+      const ftNew = new Map();
+      rows.forEach(r => {
+        if (!FT_ROLE_SET.has(String(r[3]).trim())) return;
+        const code = toCode(r[2]), sd = code ? rosterSides.get(code + '|' + String(r[nameIdx]).trim()) : null, id = String(r[0]).trim();
+        if (sd && !ftNew.has(id)) ftNew.set(id, { emp_id: id, part: sd, kind: 'ft', store_code: code, updated_at: new Date().toISOString() });
+      });
+      if (ftNew.size) { await upsertChunks('ot_person_part', [...ftNew.values()], 'emp_id'); ftNew.forEach((v, id) => partOf.set(id, v.part)); }
+      rosterNote = ` · 정직원 ${ftNew.size}명을 ④ 맨파워 현황의 홀/주방에 연결 (사번과 홀/주방만 저장)`;
     }
     const knownIds = new Set(), unknownIds = new Set();
     const tmin = v => {
@@ -548,7 +542,7 @@ async function uploadAtt(file) {
     await upsertChunks('ot_labor_daily', out, 'store_code,work_date');
     const sumOt = k => out.reduce((t, r) => t + r[k], 0);
     report('acAttMsg', 'ok', `저장됨: ${out.length}일분(매장×일) · 원본 ${rows.length}행 · 추가근무(OT, ${otFrom}) 정직원 ${Math.round(sumOt('ft_ot')).toLocaleString('ko-KR')}h · 메이트 ${Math.round(sumOt('mate_ot')).toLocaleString('ko-KR')}h` +
-      (partOf.size ? ` · 홀/주방 구분 ${knownIds.size}/${knownIds.size + unknownIds.size}명${unknownIds.size ? ` (구분 못 한 ${unknownIds.size}명은 합계에만 포함 — 급여대장·맨파워 현황으로 연결하면 채워짐)` : ''}` : ' · <span style="color:var(--warn)">홀/주방 대응표가 비어 있어 홀/주방은 저장하지 않았습니다 (급여대장을 올리면 메이트가 채워짐)</span>') + rosterNote +
+      (partOf.size ? ` · 홀/주방 구분 ${knownIds.size}/${knownIds.size + unknownIds.size}명${unknownIds.size ? ` (구분 못 한 ${unknownIds.size}명은 합계에만 포함 — 메이트는 급여대장, 새 정직원은 ④ 맨파워 현황을 올린 뒤 이 파일을 다시 올리면 채워짐)` : ''}` : ' · <span style="color:var(--warn)">홀/주방 대응표가 비어 있어 홀/주방은 저장하지 않았습니다 (급여대장을 올리면 메이트가 채워짐)</span>') + rosterNote +
       (skipped ? ` · <span style="color:var(--warn)">매핑 실패 ${skipped}행 제외 — ${Object.entries(badNames).map(([n, c]) => `${n}(${c}행)`).join(', ')}</span>` : ''));
   } catch (e) { report('acAttMsg', 'err', '실패: ' + e.message); }
 }
@@ -569,13 +563,16 @@ function buildRosterYm() {
   mo.value = [...mo.options].some(o => o.value === cur) ? cur : '2026-10';
   mo.onchange = () => { if (rosterDraft) renderRosterPreview(rosterDraft); };
 }
+let rosterSides = null; // ④에 올린 파일의 '매장|이름' → 홀/주방. ③ 정직원 연결용으로 메모리에만 두고 저장하지 않는다(새로고침하면 사라짐)
 async function readRosterFile(file) {
   report('acRosterMsg', '', '읽는 중…');
   $('acRosterSave').hidden = true;
   try {
     const rows = await sheetRows(file);
-    const res = parseRoster(rows, new Set(Object.keys(OT_DATA)));
+    const res = parseRoster(rows, new Set(Object.keys(OT_DATA)), { keepNames: true });
     if (res.errors.length) throw new Error(res.errors.join(' '));
+    rosterSides = new Map();
+    res.stores.forEach(s => (s.people || []).forEach(p => rosterSides.set(s.code + '|' + p.name, p.side)));
     rosterDraft = res;
     renderRosterPreview(res);
     report('acRosterMsg', 'ok', `${res.stores.length}개 매장을 읽었습니다 — 아래 미리보기를 확인하고 <b>저장</b>을 눌러주세요 (아직 저장 전)`);
